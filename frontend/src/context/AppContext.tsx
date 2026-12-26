@@ -44,9 +44,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let ws: WebSocket | null = null;
     try {
-      const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const host = window.location.host;
-      ws = new WebSocket(`${proto}//${host}/ws/alerts`);
+      const apiBase = (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/$/, "") || "";
+      let wsUrl = "";
+      if (apiBase) {
+        try {
+          const u = new URL(apiBase);
+          const wsProto = u.protocol === "https:" ? "wss:" : "ws:";
+          wsUrl = `${wsProto}//${u.host}/ws/alerts`;
+        } catch {
+          wsUrl = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws/alerts`;
+        }
+      } else {
+        wsUrl = `${window.location.protocol === "https:" ? "wss:" : "ws:"}//${window.location.host}/ws/alerts`;
+      }
+      ws = new WebSocket(wsUrl);
       ws.onmessage = (ev) => {
         try {
           const data = JSON.parse(ev.data);

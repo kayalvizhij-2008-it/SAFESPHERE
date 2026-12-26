@@ -17,7 +17,11 @@ from app.ws import hub
 from app import video_analysis
 
 app = FastAPI(title="SafeSphere AI API")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+import os as _os
+_cors = _os.environ.get("SAFESPHERE_CORS_ORIGINS", "*")
+_cors_origins = [o.strip() for o in _cors.split(",") if o.strip()] or ["*"]
+_allow_creds = "*" not in _cors_origins
+app.add_middleware(CORSMiddleware, allow_origins=_cors_origins, allow_methods=["*"], allow_headers=["*"], allow_credentials=_allow_creds)
 app.include_router(video_analysis.router)
 
 @app.on_event("startup")

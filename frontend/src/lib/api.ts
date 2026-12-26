@@ -1,4 +1,5 @@
-const BASE = "/api";
+const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/$/, "") || "";
+const BASE = API_BASE ? `${API_BASE}/api` : "/api";
 
 async function parseError(res: Response): Promise<Error> {
   const text = await res.text().catch(() => "");
