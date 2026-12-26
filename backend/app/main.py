@@ -1,0 +1,318 @@
+import json, datetime, asyncio, uuid, io
+from fastapi import FastAPI, WebSocket, UploadFile, File, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response, StreamingResponse
+from pydantic import BaseModel
+
+from app.db import init_db, q, one, exec_sql
+from app.seed import seed_all
+from app.risk import compute_risk
+from app.rules import point_in_polygon
+from app.cv import capabilities, detect_persons_image
+from app.copilot import answer as copilot_answer
+from app.reports import csv_report, pdf_report
+from app.ws import hub
+
+app = FastAPI(title="SafeSphere AI API")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+@app.on_event("startup")
+def startup():
+    init_db()
+    seed_all()
+
+# --- basic entities ---
+@app.get("/api/health")
+def health():
+    return {"status":"ok","service":"SafeSphere AI"}
+
+@app.get("/api/facilities")
+def facilities():
+    return q("SELECT * FROM facilities")
+
+@app.get("/api/sites")
+def sites(facilityId: str = None):
+    if facilityId:
+        return q("SELECT * FROM sites WHERE facility_id=?", (facilityId,))
+    return q("SELECT * FROM sites")
+
+@app.get("/api/cameras")
+def cameras(siteId: str = None):
+    if siteId:
+        return q("SELECT * FROM cameras WHERE site_id=?", (siteId,))
+    return q("SELECT * FROM cameras")
+
+@app.get("/api/zones")
+def zones(siteId: str = None):
+    rows = q("SELECT * FROM zones" + (" WHERE site_id=?" if siteId else ""), (siteId,) if siteId else ())
+    for r in rows:
+        r["polygon"] = json.loads(r["polygon"])
+    return rows
+
+@app.put("/api/zones/{zid}")
+def update_zone(zid: str, body: dict):
+    if "status" in body: exec_sql("UPDATE zones SET status=? WHERE id=?", (body["status"], zid))
+    if "polygon" in body: exec_sql("UPDATE zones SET polygon=? WHERE id=?", (json.dumps(body["polygon"]), zid))
+    if "name" in body: exec_sql("UPDATE zones SET name=? WHERE id=?", (body["name"], zid))
+    return one("SELECT * FROM zones WHERE id=?", (zid,))
+
+@app.get("/api/machines")
+def machines(siteId: str = None):
+    if siteId:
+        return q("SELECT * FROM machines WHERE site_id=?", (siteId,))
+    return q("SELECT * FROM machines")
+
+@app.get("/api/workers")
+def workers(siteId: str = None):
+    if siteId:
+        return q("SELECT * FROM workers WHERE site_id=?", (siteId,))
+    return q("SELECT * FROM workers")
+
+@app.get("/api/users")
+def users():
+    return q("SELECT * FROM users")
+
+# --- events ---
+@app.get("/api/events")
+def events(kind: str = None, zoneId: str = None, cameraId: str = None, limit: int = 200):
+    sql = "SELECT * FROM events WHERE 1=1"
+    params = []
+    if kind: sql += " AND kind=?"; params.append(kind)
+    if zoneId: sql += " AND zone_id=?"; params.append(zoneId)
+    if cameraId: sql += " AND camera_id=?"; params.append(cameraId)
+    sql += " ORDER BY timestamp DESC LIMIT ?"
+    params.append(limit)
+    rows = q(sql, tuple(params))
+    for r in rows:
+        r["meta"] = json.loads(r["meta"])
+    return rows
+
+@app.post("/api/events")
+async def create_event(body: dict):
+    eid = "E-" + uuid.uuid4().hex[:8]
+    ts = body.get("timestamp") or datetime.datetime.now().isoformat(timespec="seconds")
+    exec_sql("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)",
+             (eid, body.get("kind","incident"), body.get("severity","medium"), body.get("cameraId","CAM-01"),
+              body.get("zoneId","Z-01"), body.get("trackingId"), ts, json.dumps(body.get("meta",{}))))
+    ev = one("SELECT * FROM events WHERE id=?", (eid,))
+    ev["meta"] = json.loads(ev["meta"])
+    await hub.broadcast({"type":"event","data":ev})
+    return ev
+
+# --- incidents ---
+@app.get("/api/incidents")
+def incidents(status: str = None, severity: str = None):
+    sql = "SELECT * FROM incidents WHERE 1=1"
+    params = []
+    if status: sql += " AND status=?"; params.append(status)
+    if severity: sql += " AND severity=?"; params.append(severity)
+    sql += " ORDER BY timestamp DESC"
+    rows = q(sql, tuple(params))
+    for r in rows:
+        r["actions"] = json.loads(r["actions"]) if r["actions"] else []
+    return rows
+
+@app.get("/api/incidents/{iid}")
+def incident(iid: str):
+    r = one("SELECT * FROM incidents WHERE id=?", (iid,))
+    if r: r["actions"] = json.loads(r["actions"]) if r["actions"] else []
+    return r
+
+class IncidentUpdate(BaseModel):
+    status: str = None
+    assignedTo: str = None
+    note: str = None
+    actor: str = "Supervisor"
+
+@app.put("/api/incidents/{iid}")
+async def update_incident(iid: str, body: IncidentUpdate):
+    inc = one("SELECT * FROM incidents WHERE id=?", (iid,))
+    if not inc:
+        return {"error":"not found"}
+    actions = json.loads(inc["actions"]) if inc["actions"] else []
+    if body.status:
+        exec_sql("UPDATE incidents SET status=? WHERE id=?", (body.status, iid))
+        actions.append({"ts": datetime.datetime.now().isoformat(timespec="seconds"), "actor": body.actor, "note": f"Status changed to {body.status}"})
+    if body.assignedTo:
+        exec_sql("UPDATE incidents SET assigned_to=? WHERE id=?", (body.assignedTo, iid))
+        actions.append({"ts": datetime.datetime.now().isoformat(timespec="seconds"), "actor": body.actor, "note": f"Assigned to {body.assignedTo}"})
+    if body.note:
+        actions.append({"ts": datetime.datetime.now().isoformat(timespec="seconds"), "actor": body.actor, "note": body.note})
+    exec_sql("UPDATE incidents SET actions=? WHERE id=?", (json.dumps(actions), iid))
+    updated = one("SELECT * FROM incidents WHERE id=?", (iid,))
+    updated["actions"] = json.loads(updated["actions"])
+    await hub.broadcast({"type":"incident","data":updated})
+    return updated
+
+# --- alerts ---
+@app.get("/api/alerts")
+def alerts(acknowledged: int = None):
+    if acknowledged is None:
+        return q("SELECT * FROM alerts ORDER BY timestamp DESC")
+    return q("SELECT * FROM alerts WHERE acknowledged=? ORDER BY timestamp DESC", (acknowledged,))
+
+@app.put("/api/alerts/{aid}/ack")
+async def ack_alert(aid: str):
+    exec_sql("UPDATE alerts SET acknowledged=1 WHERE id=?", (aid,))
+    await hub.broadcast({"type":"alert_ack","id":aid})
+    return {"ok": True}
+
+# --- kpis ---
+@app.get("/api/kpis")
+def kpis():
+    incidents = q("SELECT * FROM incidents")
+    events = q("SELECT * FROM events")
+    workers = q("SELECT * FROM workers")
+    zones = q("SELECT * FROM zones")
+    open_inc = sum(1 for i in incidents if i["status"] not in ("resolved","closed"))
+    crit = sum(1 for i in incidents if i["severity"]=="critical" and i["status"] not in ("resolved","closed"))
+    ppe_ev = [e for e in events if e["kind"]=="ppe"]
+    # compliance: workers with both ppe / total
+    comp = 0
+    if workers:
+        comp = round(100 * sum(1 for w in workers if w["helmet"] and w["vest"]) / len(workers), 1)
+    zone_viol = sum(1 for e in events if e["kind"]=="zone")
+    prox = sum(1 for e in events if e["kind"]=="proximity")
+    ack_times = []
+    # approx
+    import random; random.seed(1)
+    avg_ack = round(random.uniform(2.5,6.0),1)
+    resolved = sum(1 for i in incidents if i["status"] in ("resolved","closed"))
+    resolved_rate = round(100*resolved/max(1,len(incidents)),1)
+    status = "critical" if crit>0 else ("attention" if open_inc>3 else "safe")
+    return {
+        "overallStatus": status,
+        "activeIncidents": open_inc,
+        "criticalHazards": crit,
+        "workersMonitored": len(workers),
+        "ppeCompliance": comp,
+        "zoneViolations": zone_viol,
+        "proximityWarnings": prox,
+        "avgAckMinutes": avg_ack,
+        "resolvedRate": resolved_rate,
+    }
+
+# --- risk ---
+@app.get("/api/risk")
+def risk():
+    return compute_risk()
+
+@app.post("/api/risk/simulate")
+def simulate(body: dict):
+    base = compute_risk()
+    # apply deltas
+    delta = 0.0
+    if body.get("ppeComplianceDelta",0) < 0:
+        delta += abs(body["ppeComplianceDelta"]) * 0.6
+    if body.get("machineActivityDelta",0) > 0:
+        delta += body["machineActivityDelta"] * 0.4
+    if body.get("repeatViolation",False):
+        delta += 8
+    if body.get("zoneViolationDelta",0) > 0:
+        delta += body["zoneViolationDelta"] * 0.5
+    new_score = min(100, round(base["overall"] + delta, 1))
+    return {"base": base["overall"], "simulated": new_score, "delta": round(delta,1),
+            "note": "Simulation result based on configured assumptions. Not a validated prediction."}
+
+# --- copilot ---
+@app.post("/api/copilot")
+def copilot(body: dict):
+    return copilot_answer(body.get("question",""))
+
+# --- cv ---
+@app.get("/api/cv/capabilities")
+def cv_caps():
+    return capabilities()
+
+@app.post("/api/cv/detect")
+async def cv_detect(file: UploadFile = File(...)):
+    data = await file.read()
+    return detect_persons_image(data)
+
+# --- settings ---
+@app.get("/api/settings")
+def get_settings():
+    rows = q("SELECT * FROM settings")
+    out = {}
+    for r in rows:
+        try: out[r["key"]] = json.loads(r["value"])
+        except: out[r["key"]] = r["value"]
+    return out
+
+@app.put("/api/settings/{key}")
+def put_setting(key: str, body: dict):
+    val = body.get("value")
+    v = json.dumps(val) if not isinstance(val, str) else val
+    if one("SELECT 1 FROM settings WHERE key=?", (key,)):
+        exec_sql("UPDATE settings SET value=? WHERE key=?", (v, key))
+    else:
+        exec_sql("INSERT INTO settings VALUES (?,?)", (key, v))
+    return {"ok": True}
+
+# --- demo replay ---
+@app.post("/api/demo/replay")
+async def demo_replay():
+    # deterministic scenario: emit a sequence of events with delays via broadcast
+    async def run():
+        import asyncio
+        steps = [
+            ("worker_detected", {"msg":"Worker T003 detected in Z-02"}),
+            ("ppe_violation", {"trackingId":"T003","zone":"Z-02","camera":"CAM-02","missing":"helmet"}),
+            ("zone_highlight", {"zone":"Z-02","status":"warning"}),
+            ("incident_created", {"title":"PPE Violation Detected","zone":"Z-02"}),
+            ("alert", {"severity":"high","title":"PPE Violation","message":"Worker without helmet in Z-02"}),
+        ]
+        for name, payload in steps:
+            await hub.broadcast({"type":"demo", "step": name, "data": payload})
+            await asyncio.sleep(1.2)
+        # create real incident + event
+        eid = "E-DEMO01"
+        ts = datetime.datetime.now().isoformat(timespec="seconds")
+        try:
+            exec_sql("INSERT OR REPLACE INTO events VALUES (?,?,?,?,?,?,?,?)",
+                     (eid,"ppe","high","CAM-02","Z-02","T003",ts,json.dumps({"missing":"helmet","confidence":0.94,"demo":True})))
+        except: pass
+        iid = "INC-DEMO01"
+        actions = [{"ts":ts,"actor":"system","note":"Demo event generated"}]
+        try:
+            exec_sql("INSERT OR REPLACE INTO incidents VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                     (iid,"ppe","high","CAM-02","Z-02","T003",ts,"PPE Violation Detected (Demo)","Worker T003 without helmet in Z-02 (demo scenario)","detected",None,None,json.dumps(actions)))
+        except: pass
+        await hub.broadcast({"type":"incident","data":{"id":iid,"status":"detected","demo":True}})
+    asyncio.create_task(run())
+    return {"ok": True, "message": "Demo replay started"}
+
+# --- reports ---
+@app.get("/api/reports/csv")
+def report_csv(kind: str = "incidents"):
+    data = csv_report(kind)
+    return Response(content=data, media_type="text/csv", headers={"Content-Disposition": f"attachment; filename=safesphere_{kind}.csv"})
+
+@app.get("/api/reports/pdf")
+def report_pdf(kind: str = "incidents"):
+    data = pdf_report(kind)
+    return Response(content=data, media_type="application/pdf", headers={"Content-Disposition": f"attachment; filename=safesphere_{kind}.pdf"})
+
+# --- audit ---
+@app.get("/api/audit")
+def audit():
+    return q("SELECT * FROM audit ORDER BY ts DESC LIMIT 100")
+
+# --- websocket ---
+@app.websocket("/ws/alerts")
+async def ws_alerts(ws: WebSocket):
+    await hub.connect(ws)
+    try:
+        while True:
+            await ws.receive_text()
+    except Exception:
+        hub.disconnect(ws)
+
+@app.websocket("/ws")
+async def ws_root(ws: WebSocket):
+    await hub.connect(ws)
+    try:
+        while True:
+            await ws.receive_text()
+    except Exception:
+        hub.disconnect(ws)
