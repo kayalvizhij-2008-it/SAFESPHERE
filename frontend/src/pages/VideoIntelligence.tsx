@@ -26,7 +26,24 @@ export default function VideoIntelligence() {
   const [reviewNote, setReviewNote] = useState("");
   const [selectedEvent, setSelectedEvent] = useState<any>(null);
   const [videoTime, setVideoTime] = useState(0);
+  const [tourRunning, setTourRunning] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
+
+  const runDemoTour = async () => {
+    if (!library.length) return;
+    setTourRunning(true);
+    setErr("");
+    try {
+      const clip = library[0];
+      const session = await importLibrary(clip.id);
+      await selectSession(session.id);
+      await startAnalysis(session.id);
+    } catch (e: any) {
+      setErr(e?.message || "Demo tour failed.");
+    } finally {
+      setTourRunning(false);
+    }
+  };
 
   useEffect(() => {
     api.get("/video-analysis/library").then(setLibrary).catch(() => {});
@@ -140,6 +157,11 @@ export default function VideoIntelligence() {
       </Card>
 
       {err && <div className="text-sm text-[#ff8a95]">{err}</div>}
+
+      <Card className="border-gold/30">
+        <div className="text-xs text-gold mb-2">Start 90‑second guided demo of a credited clip</div>
+        <Button onClick={runDemoTour} disabled={tourRunning}>{tourRunning ? "Tour running…" : "Start tour"}</Button>
+      </Card>
 
       {/* Upload + library + URL */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">

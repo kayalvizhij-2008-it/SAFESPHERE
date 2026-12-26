@@ -9,6 +9,7 @@ from app.db import init_db, q, one, exec_sql
 from app.seed import seed_all
 from app.risk import compute_risk
 from app.rules import point_in_polygon
+from app.workflow import check_transition
 from app.cv import capabilities, detect_persons_image
 from app.copilot import answer as copilot_answer
 from app.reports import csv_report, pdf_report
@@ -107,6 +108,29 @@ def zones(siteId: str = None):
         r["polygon"] = json.loads(r["polygon"])
     return rows
 
+@app.get("/api/zones/compliance")
+def zone_compliance():
+    zones = q("SELECT * FROM zones")
+    workers = q("SELECT * FROM workers")
+    out = []
+    for z in zones:
+        ws = [w for w in workers if w["zone_id"] == z["id"]]
+        present = sum(1 for w in ws if w.get("helmet") and w.get("vest"))
+        missing = sum(1 for w in ws if not (w.get("helmet") and w.get("vest")))
+        denom = present + missing
+        score = round(100.0 * present / denom, 1) if denom else None
+        out.append({
+            "zoneId": z["id"],
+            "zoneName": z["name"],
+            "workers": len(ws),
+            "present": present,
+            "missing": missing,
+            "uncertain": 0,
+            "score": score,
+            "note": "PPE compliance from facility worker records. Uncertain is not tracked for stored workers.",
+        })
+    return out
+
 @app.put("/api/zones/{zid}")
 def update_zone(zid: str, body: dict):
     if "status" in body: exec_sql("UPDATE zones SET status=? WHERE id=?", (body["status"], zid))
@@ -190,8 +214,13 @@ async def update_incident(iid: str, body: IncidentUpdate):
         return {"error":"not found"}
     actions = json.loads(inc["actions"]) if inc["actions"] else []
     if body.status:
+        try:
+            check_transition(inc["status"], body.status, body.note or "")
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
         exec_sql("UPDATE incidents SET status=? WHERE id=?", (body.status, iid))
         actions.append({"ts": datetime.datetime.now().isoformat(timespec="seconds"), "actor": body.actor, "note": f"Status changed to {body.status}"})
+        exec_sql("INSERT INTO audit VALUES (?,?,?,?,?,?)", ("A-" + uuid.uuid4().hex[:8], datetime.datetime.now().isoformat(timespec="seconds"), body.actor, "incident_status", iid, f"{inc['status']} -> {body.status}"))
     if body.assignedTo:
         exec_sql("UPDATE incidents SET assigned_to=? WHERE id=?", (body.assignedTo, iid))
         actions.append({"ts": datetime.datetime.now().isoformat(timespec="seconds"), "actor": body.actor, "note": f"Assigned to {body.assignedTo}"})

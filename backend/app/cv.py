@@ -190,6 +190,32 @@ def annotate_persons(img, persons, labels=None):
     return out
 
 
+def _ppe_cap():
+    try:
+        from app.ppe import ppe_model_status
+        st = ppe_model_status()
+    except Exception as exc:
+        return {"available": False, "reason": f"PPE module could not be loaded: {exc}"}
+    if st["available"]:
+        return {
+            "available": True,
+            "model": st["model"],
+            "runtime": st["runtime"],
+            "classes": st["classes"],
+            "confidenceThreshold": st["confidenceThreshold"],
+            "license": st["license"],
+            "source": st["source"],
+            "error": st["error"],
+            "note": "Helmet and safety-vest detection. AGPL-3.0 (Ultralytics YOLO).",
+        }
+    return {
+        "available": False,
+        "reason": st.get("error") or "No trained PPE model is installed.",
+        "model": st.get("model"),
+        "license": st.get("license"),
+        "source": st.get("source"),
+    }
+
 def capabilities():
     status = person_model_status()
     return {
@@ -206,10 +232,7 @@ def capabilities():
             "error": status["error"],
             "note": "Detects people in a still image. Counts are for that image only.",
         },
-        "ppe_detection": {
-            "available": False,
-            "reason": "No trained PPE model is bundled with this project. PPE compliance is not measured.",
-        },
+        "ppe_detection": _ppe_cap(),
         "tracking": {
             "available": status["available"],
             "method": "IoU and centre-distance association on sampled video frames.",

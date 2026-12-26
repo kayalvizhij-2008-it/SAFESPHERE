@@ -56,9 +56,14 @@ def compute_risk(site_id="SITE-01"):
         day_events = [e for e in events if (e["timestamp"] or "").startswith(d.strftime("%Y-%m-%d"))]
         ds = min(100, round(sum(trend_weights.get(e["severity"], 1) for e in day_events) * 4, 1))
         trend.append({"ts": d.strftime("%Y-%m-%d"), "score": ds, "events": len(day_events)})
+    breakdown = [
+        {"factor": k, "value": {"severity":severity,"likelihood":likelihood,"exposure":exposure,"persistence":persistence}[k], "weight": weights[k], "contribution": round({"severity":severity,"likelihood":likelihood,"exposure":exposure,"persistence":persistence}[k] * weights[k] * 20, 1)}
+        for k in ("severity","likelihood","exposure","persistence")
+    ]
     return {
         "overall": score, "category": category,
         "dimensions": {"severity":severity,"likelihood":likelihood,"exposure":exposure,"persistence":persistence},
+        "breakdown": breakdown,
         "factors": factors, "trend": trend,
         "weights": weights,
         "method": "Weighted sum of severity, likelihood, exposure, persistence (each 1-5), scaled to 0-100. Documented and configurable.",

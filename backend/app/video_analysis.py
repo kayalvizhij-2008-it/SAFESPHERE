@@ -44,6 +44,8 @@ from app.cv import (
     detect_persons,
     person_model_status,
 )
+from app.ppe import detect_ppe, ppe_status, ppe_model_status
+from app.persistence import confirmed_violations
 from app.db import exec_sql, one, q
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -628,6 +630,23 @@ def review_event(sid, eid, body):
     return updated
 
 
+def _ppe_cap_for_video():
+    try:
+        from app.ppe import ppe_model_status
+        st = ppe_model_status()
+    except Exception as exc:
+        return {"available": False, "reason": f"PPE module could not be loaded: {exc}"}
+    if st["available"]:
+        return {
+            "available": True,
+            "model": st["model"],
+            "license": st["license"],
+            "classes": st["classes"],
+            "confidenceThreshold": st["confidenceThreshold"],
+            "note": "Helmet and vest compliance per person. AGPL-3.0 (Ultralytics YOLO).",
+        }
+    return {"available": False, "reason": st.get("error") or "No trained PPE model installed.", "license": st.get("license"), "source": st.get("source")}
+
 def video_analysis_capabilities():
     status = person_model_status()
     return {
@@ -640,10 +659,7 @@ def video_analysis_capabilities():
             "note": "Each sampled frame is checked for people.",
         },
         "tracking": {"available": status["available"], "method": "IoU + centre distance association"},
-        "ppeDetection": {
-            "available": False,
-            "reason": "No trained PPE model is bundled. The system does not measure helmet, vest or glove compliance.",
-        },
+        "ppeDetection": _ppe_cap_for_video(),
         "zoneMapping": {
             "available": False,
             "reason": "No camera-to-facility mapping is configured for uploaded video. Restricted-zone events are not generated.",
@@ -984,6 +1000,66 @@ def _derive_events(frames, tracks, interval):
         if emitted:
             continue
 
+    # --- PPE compliance (persistence rule) ---
+    try:
+        min_seconds = float((one("SELECT value FROM settings WHERE key='ppe_persistence_seconds'") or {}).get("value") or 15.0)
+    except Exception:
+        min_seconds = 15.0
+    ppe_available = any(f.get("ppeAvailable") for f in frames)
+    if ppe_available:
+        observations = []
+        for fr in frames:
+            for d in fr["detections"]:
+                tid = d.get("trackId")
+                if not tid:
+                    continue
+                ppe = d.get("ppe") or {}
+                if ppe.get("helmet") == "missing":
+                    observations.append((fr["time"], tid, "no_helmet"))
+                if ppe.get("vest") == "missing":
+                    observations.append((fr["time"], tid, "no_vest"))
+        max_gap = interval * 1.5
+        confirmed = confirmed_violations(observations, min_seconds=min_seconds, max_gap=max_gap)
+        for c in confirmed:
+            tid = c["track"]
+            vtype = c["type"]
+            label = "Helmet missing" if vtype == "no_helmet" else "Safety vest missing"
+            # find supporting frame
+            first_t = c["start"]
+            fr = min(frames, key=lambda f: abs(f["time"] - first_t))
+            duration = c.get("duration", round(fr["time"] - first_t + interval, 2))
+            score, category, factor = _assess_risk("high", duration)
+            events.append(
+                {
+                    "kind": "ppe",
+                    "title": label,
+                    "severity": "high",
+                    "confidence": None,
+                    "method": "ppe_model",
+                    "frameIndex": fr["index"],
+                    "frameTime": fr["time"],
+                    "startTime": round(first_t, 2),
+                    "endTime": round(first_t + duration, 2),
+                    "duration": duration,
+                    "trackingIds": [tid],
+                    "riskScore": score,
+                    "riskCategory": category,
+                    "explanation": (
+                        f"Worker track {tid} was observed without "
+                        + ("a helmet" if vtype == "no_helmet" else "a safety vest")
+                        + f" in sampled frames over {duration:.1f}s (threshold {min_seconds:.0f}s). "
+                        "PPE detection uses the nd_ppe_yolo11s model (AGPL-3.0)."
+                    ),
+                    "factors": [
+                        {"label": "PPE item", "value": "helmet" if vtype == "no_helmet" else "vest"},
+                        {"label": "Duration in view", "value": f"{duration:.1f} s"},
+                        {"label": "Persistence threshold", "value": f"{min_seconds:.0f} s"},
+                        {"label": "Method", "value": "YOLO11s PPE model + persistence rule"},
+                    ],
+                    "recommendation": "Review the evidence and confirm or mark as false alarm. Provide the worker with the missing equipment.",
+                }
+            )
+
     events.sort(key=lambda e: (e["startTime"], e["kind"]))
     return events
 
@@ -1009,7 +1085,7 @@ def _summary(events, tracks, frames, interval, extra_limitations=None, ppe_avail
     persons_counted = len([t for t in track_list if t["hits"] >= 2])
     limitations = [
         "Workers are counted as distinct tracks seen in at least two sampled frames. A track can split when people cross or leave the frame, so this is not a headcount. Brief edge appearances with one sample are not counted.",
-        "PPE compliance is not measured because no trained PPE model is installed.",
+        ("PPE compliance is measured with the nd_ppe_yolo11s model (AGPL-3.0). Results need human review." if ppe_available else "PPE compliance is not measured because no trained PPE model is installed."),
         "Restricted-zone and machine-clearance events are not generated for uploaded video. There is no camera-to-facility mapping or calibration.",
         "Close proximity and possible fall/bending findings are heuristics. Review the evidence before you act on them.",
         "A clip with no findings does not prove that the area was safe. Only sampled frames were checked.",
@@ -1163,6 +1239,21 @@ def _pipeline_blocking(sid):
                 persons = detect_persons(frame, conf=PERSON_CONF, nms=PERSON_NMS)
             except Exception as exc:
                 raise AnalysisError(f"Person detection failed: {exc}")
+            # PPE detection runs after person detection (optional model).
+            ppe_dets = None
+            try:
+                ppe_dets = detect_ppe(frame)
+            except Exception:
+                ppe_dets = None
+            ppe_available = ppe_dets is not None
+            dets_out = []
+            for p in persons:
+                d = {"box": p["box"], "confidence": p["confidence"], "label": "person"}
+                if ppe_available:
+                    d["ppe"] = ppe_status(p["box"], ppe_dets or [], min_conf=0.5)
+                else:
+                    d["ppe"] = {"helmet": "uncertain", "vest": "uncertain"}
+                dets_out.append(d)
             frames.append(
                 {
                     "index": k,
@@ -1170,9 +1261,8 @@ def _pipeline_blocking(sid):
                     "width": w,
                     "height": h,
                     "step": interval,
-                    "detections": [
-                        {"box": p["box"], "confidence": p["confidence"], "label": "person"} for p in persons
-                    ],
+                    "detections": dets_out,
+                    "ppeAvailable": ppe_available,
                 }
             )
             progress = 8 + int(62 * (k + 1) / len(times))
@@ -1254,7 +1344,7 @@ def _pipeline_blocking(sid):
             ev["evidenceUrl"] = (
                 f"/api/video-analysis/sessions/{sid}/evidence/{ev['id']}" if ev.get("evidence_frame") else None
             )
-        summary = _summary(events, tracks, frames, interval)
+        summary = _summary(events, tracks, frames, interval, ppe_available=any(f.get("ppeAvailable") for f in frames))
         risk = _risk_summary(events)
         summary["failedFrameReads"] = failed
         if failed:

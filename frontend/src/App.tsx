@@ -19,6 +19,7 @@ const PredictiveRisk = lazy(() => import("./pages/PredictiveRisk"));
 const Incidents = lazy(() => import("./pages/Incidents"));
 const Analytics = lazy(() => import("./pages/Analytics"));
 const Compliance = lazy(() => import("./pages/Compliance"));
+const Metrics = lazy(() => import("./pages/Metrics"));
 const Workforce = lazy(() => import("./pages/Workforce"));
 const Reports = lazy(() => import("./pages/Reports"));
 const Settings = lazy(() => import("./pages/Settings"));
@@ -62,6 +63,7 @@ function AnimatedRoutes() {
               <Route path="/app/incidents" element={<Incidents />} />
               <Route path="/app/analytics" element={<Analytics />} />
               <Route path="/app/compliance" element={<Compliance />} />
+              <Route path="/app/metrics" element={<Metrics />} />
               <Route path="/app/workforce" element={<Workforce />} />
               <Route path="/app/reports" element={<Reports />} />
               <Route path="/app/settings" element={<Settings />} />

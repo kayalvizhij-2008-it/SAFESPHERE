@@ -54,6 +54,18 @@ export default function PredictiveRisk() {
               </div>
             ))}
           </div>
+          <div className="mt-4">
+            <div className="text-xs text-steel mb-2">Risk breakdown (value × weight × 20):</div>
+            <div className="space-y-1">
+              {risk?.breakdown?.map((b: any) => (
+                <div key={b.factor} className="flex items-center justify-between text-xs p-1 bg-obsidian/30 rounded">
+                  <span className="capitalize">{b.factor}</span>
+                  <span className="text-steel">{b.value} × {b.weight} = </span>
+                  <span className="text-amber font-bold">{b.contribution}</span>
+                </div>
+              ))}
+            </div>
+          </div>
         </Card>
       </div>
 
