@@ -370,7 +370,7 @@ async def demo_replay():
         iid = "INC-DEMO01"
         actions = [{"ts":ts,"actor":"system","note":"Demo event generated"}]
         try:
-            exec_sql("INSERT OR REPLACE INTO incidents VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            exec_sql("INSERT OR REPLACE INTO incidents VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                      (iid,"ppe","high","CAM-02","Z-02","T003",ts,"PPE Violation Detected (Demo)","Worker T003 without helmet in Z-02 (demo scenario)","detected",None,None,json.dumps(actions)))
         except: pass
         await hub.broadcast({"type":"incident","data":{"id":iid,"status":"detected","demo":True}})

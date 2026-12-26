@@ -20,7 +20,7 @@ def seed_all(reset=False):
 
     cams = [("CAM-01","Assembly Camera"),("CAM-02","Welding Bay Camera"),("CAM-03","Restricted Zone Camera"),("CAM-04","Loading Dock Camera")]
     for cid,name in cams:
-        exec_sql("INSERT INTO cameras VALUES (?,?,?,?)", (cid, SITE, name, "online"))
+        exec_sql("INSERT INTO cameras (id, site_id, name, status) VALUES (?,?,?,?)", (cid, SITE, name, "online"))
 
     zones = [
       ("Z-01","Assembly Line A","production","normal",12,3,[[5,5],[45,5],[45,45],[5,45]]),
