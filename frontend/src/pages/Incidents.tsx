@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from "react";
 import * as api from "../lib/api";
-import { Card, Title, Sub, Button, Badge } from "../components/ui";
+import { useAnalysis } from "../context/AnalysisContext";
+import { Card, Title, Sub, Button, Badge, PageHeader } from "../components/ui";
 
 export default function Incidents() {
+  const { mode, active } = useAnalysis();
   const [incidents, setIncidents] = useState<any[]>([]);
   const [selected, setSelected] = useState<any>(null);
   const [note, setNote] = useState("");
@@ -21,7 +23,19 @@ export default function Incidents() {
 
   return (
     <div className="p-6 space-y-4">
-      <div><Title>Incident Intelligence</Title><Sub>Traceable incident workflow and evidence.</Sub></div>
+      <PageHeader eyebrow="Incident Intelligence" title="Incident Intelligence" subtitle="Traceable incident workflow and evidence." />
+      {mode === "video" && active?.status === "completed" && (
+        <Card className="border-gold/20">
+          <div className="text-xs text-gold mb-2">Video Analysis Mode · findings for review ({active.events?.length ?? 0})</div>
+          <div className="space-y-1 max-h-40 overflow-y-auto scrollbar-thin">
+            {(active.events || []).map((ev: any) => (
+              <div key={ev.id} className="text-xs text-silver border-l-2 border-gold/40 pl-2 py-0.5">
+                {ev.frameTime?.toFixed?.(1)}s · {ev.title} · {ev.reviewStatus}
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-1 space-y-2 max-h-[70vh] overflow-y-auto scrollbar-thin">
           {incidents.map((inc) => (

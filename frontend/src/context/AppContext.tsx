@@ -2,11 +2,11 @@ import React, { createContext, useContext, useState, useEffect } from "react";
 import * as api from "../lib/api";
 
 interface Ctx {
-  facility: string; setFacility: (v:string)=>void;
-  site: string; setSite: (v:string)=>void;
-  camera: string; setCamera: (v:string)=>void;
+  facility: string; setFacility: (v: string) => void;
+  site: string; setSite: (v: string) => void;
+  camera: string; setCamera: (v: string) => void;
   facilities: any[]; sites: any[]; cameras: any[];
-  kpis: any; risk: any;
+  kpis: any; risk: any; settings: any; demoMode: boolean;
   refresh: () => void;
   lastEvent: any;
 }
@@ -22,15 +22,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [cameras, setCameras] = useState<any[]>([]);
   const [kpis, setKpis] = useState<any>(null);
   const [risk, setRisk] = useState<any>(null);
+  const [settings, setSettings] = useState<any>({});
   const [lastEvent, setLastEvent] = useState<any>(null);
 
   const load = async () => {
     try {
-      const [f, s, c, k, r] = await Promise.all([
-        api.get("/facilities"), api.get(`/sites?facilityId=${facility}`), api.get(`/cameras?siteId=${site}`),
-        api.get("/kpis"), api.get("/risk"),
+      const [f, s, c, k, r, st] = await Promise.all([
+        api.get("/facilities"),
+        api.get(`/sites?facilityId=${facility}`),
+        api.get(`/cameras?siteId=${site}`),
+        api.get("/kpis"),
+        api.get("/risk"),
+        api.get("/settings"),
       ]);
-      setFacilities(f); setSites(s); setCameras(c); setKpis(k); setRisk(r);
+      setFacilities(f); setSites(s); setCameras(c); setKpis(k); setRisk(r); setSettings(st || {});
     } catch (e) { console.error(e); }
   };
   useEffect(() => { load(); }, [facility, site]);
@@ -46,15 +51,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         try {
           const data = JSON.parse(ev.data);
           setLastEvent(data);
-          load();
-        } catch {}
+          if (data?.type !== "video_session") load();
+        } catch { /* ignore */ }
       };
     } catch (e) { console.error(e); }
     return () => { if (ws) ws.close(); };
   }, [facility, site]);
 
+  const demoMode = settings?.demo_mode === true || settings?.demo_mode === "true" || settings?.demo_mode === undefined;
+
   return (
-    <C.Provider value={{ facility, setFacility, site, setSite, camera, setCamera, facilities, sites, cameras, kpis, risk, refresh: load, lastEvent }}>
+    <C.Provider value={{ facility, setFacility, site, setSite, camera, setCamera, facilities, sites, cameras, kpis, risk, settings, demoMode, refresh: load, lastEvent }}>
       {children}
     </C.Provider>
   );

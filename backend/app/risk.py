@@ -46,21 +46,22 @@ def compute_risk(site_id="SITE-01"):
       {"label":"Repeat offenders","value": repeat, "note":"Tracking IDs with >2 violations"},
     ]
 
-    # trend: last 14 days daily score approx
+    # Trend: derived only from recorded events. No random component.
+    # Each event adds severity points (low 1, medium 2, high 4, critical 6); the daily sum is scaled by 4 and capped at 100.
+    trend_weights = {"low": 1, "medium": 2, "high": 4, "critical": 6}
     trend = []
     base = datetime.datetime.now() - datetime.timedelta(days=13)
     for i in range(14):
         d = base + datetime.timedelta(days=i)
-        day_events = [e for e in events if e["timestamp"].startswith(d.strftime("%Y-%m-%d"))]
-        ds = min(100, round((len(day_events)/8)*40 + random_score(i)))
-        trend.append({"ts": d.strftime("%Y-%m-%d"), "score": ds})
+        day_events = [e for e in events if (e["timestamp"] or "").startswith(d.strftime("%Y-%m-%d"))]
+        ds = min(100, round(sum(trend_weights.get(e["severity"], 1) for e in day_events) * 4, 1))
+        trend.append({"ts": d.strftime("%Y-%m-%d"), "score": ds, "events": len(day_events)})
     return {
         "overall": score, "category": category,
         "dimensions": {"severity":severity,"likelihood":likelihood,"exposure":exposure,"persistence":persistence},
         "factors": factors, "trend": trend,
         "weights": weights,
-        "method": "Weighted sum of severity, likelihood, exposure, persistence (each 1-5), scaled to 0-100. Documented and configurable."
+        "method": "Weighted sum of severity, likelihood, exposure, persistence (each 1-5), scaled to 0-100. Documented and configurable.",
+        "trendMethod": "Daily score = sum of event severity points (low 1, medium 2, high 4, critical 6) x 4, capped at 100. Days without recorded events score 0.",
+        "trendNote": "Trend uses recorded events only. It is not a prediction.",
     }
-
-def random_score(i):
-    import random; random.seed(i+7); return random.randint(0,20)

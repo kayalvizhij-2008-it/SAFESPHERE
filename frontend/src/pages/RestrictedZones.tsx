@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from "react";
 import * as api from "../lib/api";
-import { Card, Title, Sub, Badge } from "../components/ui";
+import { useAnalysis } from "../context/AnalysisContext";
+import { Card, Title, Sub, Badge, PageHeader } from "../components/ui";
 
 export default function RestrictedZones() {
+  const { mode, active } = useAnalysis();
   const [zones, setZones] = useState<any[]>([]);
   const [events, setEvents] = useState<any[]>([]);
   useEffect(() => {
@@ -12,7 +14,10 @@ export default function RestrictedZones() {
 
   return (
     <div className="p-6 space-y-4">
-      <div><Title>Restricted Zones</Title><Sub>Configured hazard zones and entry events.</Sub></div>
+      <PageHeader eyebrow="Restricted Zones" title="Restricted Zones" subtitle="Configured hazard zones and entry events." />
+      {mode === "video" && active?.status === "completed" && (
+        <Card className="border-gold/20"><div className="text-xs text-gold">Video Analysis Mode · No zone mapping exists for uploaded video. Showing live facility zones only; video findings are not tied to zones.</div></Card>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {zones.map((z) => (
           <Card key={z.id}>

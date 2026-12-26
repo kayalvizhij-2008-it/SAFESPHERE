@@ -6,7 +6,8 @@ export default function CustomCursor() {
 
   useEffect(() => {
     const fine = window.matchMedia("(pointer: fine)").matches;
-    if (!fine) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!fine || reduced) return;
     let mx = window.innerWidth / 2, my = window.innerHeight / 2;
     let rx = mx, ry = my;
     const onMove = (e: MouseEvent) => { mx = e.clientX; my = e.clientY; };
@@ -15,8 +16,8 @@ export default function CustomCursor() {
     const loop = () => {
       rx += (mx - rx) * 0.12;
       ry += (my - ry) * 0.12;
-      if (dotRef.current) { dotRef.current.style.transform = `translate(${mx - 4}px, ${my - 4}px)`; }
-      if (ringRef.current) { ringRef.current.style.transform = `translate(${rx - 16}px, ${ry - 16}px)`; }
+      if (dotRef.current) dotRef.current.style.transform = `translate(${mx - 4}px, ${my - 4}px)`;
+      if (ringRef.current) ringRef.current.style.transform = `translate(${rx - 16}px, ${ry - 16}px)`;
       raf = requestAnimationFrame(loop);
     };
     loop();
@@ -25,8 +26,8 @@ export default function CustomCursor() {
 
   return (
     <>
-      <div ref={dotRef} aria-hidden style={{ position: "fixed", top: 0, left: 0, width: 8, height: 8, borderRadius: "50%", background: "#FFB547", boxShadow: "0 0 12px #FFB547", pointerEvents: "none", zIndex: 9998, mixBlendMode: "screen" }} />
-      <div ref={ringRef} aria-hidden style={{ position: "fixed", top: 0, left: 0, width: 32, height: 32, borderRadius: "50%", border: "1px solid rgba(217,179,108,0.4)", pointerEvents: "none", zIndex: 9997 }} />
+      <div ref={dotRef} aria-hidden="true" style={{ position: "fixed", top: 0, left: 0, width: 8, height: 8, borderRadius: "50%", background: "#D8B26A", boxShadow: "0 0 12px rgba(216,178,106,0.8)", pointerEvents: "none", zIndex: 9998, mixBlendMode: "screen" }} />
+      <div ref={ringRef} aria-hidden="true" style={{ position: "fixed", top: 0, left: 0, width: 32, height: 32, borderRadius: "50%", border: "1px solid rgba(216,178,106,0.4)", pointerEvents: "none", zIndex: 9997 }} />
     </>
   );
 }

@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from "react";
 import * as api from "../lib/api";
-import { Card, Title, Sub } from "../components/ui";
+import { useAnalysis } from "../context/AnalysisContext";
+import { Card, Title, Sub, PageHeader } from "../components/ui";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from "recharts";
 
 export default function MachineProximity() {
+  const { mode, active } = useAnalysis();
   const [events, setEvents] = useState<any[]>([]);
   const [machines, setMachines] = useState<any[]>([]);
   useEffect(() => {
@@ -19,7 +21,10 @@ export default function MachineProximity() {
 
   return (
     <div className="p-6 space-y-4">
-      <div><Title>Machine Proximity</Title><Sub>Worker-to-machine proximity monitoring. Distances are estimates unless calibrated.</Sub></div>
+      <PageHeader eyebrow="Machine Proximity" title="Machine Proximity" subtitle="Worker-to-machine proximity monitoring. Distances are estimates unless calibrated." />
+      {mode === "video" && active?.status === "completed" && (
+        <Card className="border-gold/20"><div className="text-xs text-gold">Video Analysis Mode · Machine clearance is not measured for uploaded video. Showing close-proximity findings from the clip: {active.events?.filter((e:any)=>e.kind==="proximity").length ?? 0} proximity event(s).</div></Card>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <Card>
           <div className="font-display font-semibold mb-3">Events by Machine</div>

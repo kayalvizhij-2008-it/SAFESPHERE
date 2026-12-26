@@ -1,9 +1,11 @@
 import React, { useEffect, useState } from "react";
 import * as api from "../lib/api";
-import { Card, Title, Sub } from "../components/ui";
+import { useAnalysis } from "../context/AnalysisContext";
+import { Card, Title, Sub, PageHeader } from "../components/ui";
 import { BarChart, Bar, LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
 
 export default function Analytics() {
+  const { mode, active } = useAnalysis();
   const [events, setEvents] = useState<any[]>([]);
   const [incidents, setIncidents] = useState<any[]>([]);
   useEffect(() => {
@@ -27,7 +29,13 @@ export default function Analytics() {
 
   return (
     <div className="p-6 space-y-4">
-      <div><Title>Safety Analytics</Title><Sub>Shift, zone and incident analytics.</Sub></div>
+      <PageHeader eyebrow="Safety Analytics" title="Safety Analytics" subtitle="Shift, zone and incident analytics." />
+      {mode === "video" && active?.status === "completed" && (
+        <Card className="border-gold/20">
+          <div className="text-xs text-gold mb-2">Video Analysis Mode · {active.events?.length ?? 0} finding(s) · risk {active.risk?.score?.toFixed?.(1)} ({active.risk?.category})</div>
+          <div className="text-xs text-silver">Severity distribution: {Object.entries(active.summary?.eventsBySeverity || {}).map(([k,v]) => `${k}: ${v}`).join(", ") || "none"}.</div>
+        </Card>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card>
           <div className="font-display font-semibold mb-3">Events by Type</div>

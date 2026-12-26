@@ -7,6 +7,14 @@ def init_db():
     os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     conn.executescript(SCHEMA)
+    # Lightweight migrations that keep existing databases and data intact.
+    for table, column, ddl in [
+        ("cameras", "stream_url", "TEXT"),
+        ("cameras", "source_kind", "TEXT DEFAULT 'unconfigured'"),
+    ]:
+        cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
     conn.commit()
     conn.close()
 
@@ -23,6 +31,21 @@ CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY, severity TEXT, title TEX
 CREATE TABLE IF NOT EXISTS audit (id TEXT PRIMARY KEY, ts TEXT, actor TEXT, action TEXT, target TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, name TEXT, role TEXT, email TEXT);
+CREATE TABLE IF NOT EXISTS video_sessions (
+  id TEXT PRIMARY KEY, title TEXT, filename TEXT, source TEXT, source_ref TEXT,
+  mime TEXT, size_bytes INTEGER, sha256 TEXT, duration REAL, width INTEGER, height INTEGER, fps REAL,
+  status TEXT, progress INTEGER DEFAULT 0, stage TEXT, stage_label TEXT, error TEXT,
+  created_at TEXT, started_at TEXT, completed_at TEXT,
+  meta TEXT, summary TEXT, risk TEXT
+);
+CREATE TABLE IF NOT EXISTS video_events (
+  id TEXT PRIMARY KEY, session_id TEXT, kind TEXT, title TEXT, severity TEXT,
+  risk_score REAL, risk_category TEXT, confidence REAL, method TEXT,
+  frame_index INTEGER, frame_time REAL, start_time REAL, end_time REAL,
+  tracking_ids TEXT, evidence_frame TEXT, explanation TEXT, factors TEXT, recommendation TEXT,
+  review_status TEXT DEFAULT 'unreviewed', review_note TEXT, reviewed_at TEXT, created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_video_events_session ON video_events(session_id);
 """
 
 @contextmanager

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import * as api from "../lib/api";
-import { Card, Title, Sub } from "../components/ui";
+import { Card, Title, Sub, PageHeader } from "../components/ui";
 
 export default function Workforce() {
   const [workers, setWorkers] = useState<any[]>([]);
@@ -18,7 +18,7 @@ export default function Workforce() {
 
   return (
     <div className="p-6 space-y-4">
-      <div><Title>Workforce Safety</Title><Sub>Privacy-preserving worker tracking and compliance history.</Sub></div>
+      <PageHeader eyebrow="Workforce" title="Workforce Safety" subtitle="Privacy-preserving worker tracking and compliance history." />
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card>
           <div className="font-display font-semibold mb-3">Workers ({workers.length})</div>

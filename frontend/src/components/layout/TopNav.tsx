@@ -1,32 +1,96 @@
 import React from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { Bell, Clock, Menu, Radio, Clapperboard } from "lucide-react";
 import { useApp } from "../../context/AppContext";
-import { Bell, Search, Clock } from "lucide-react";
+import { useAnalysis } from "../../context/AnalysisContext";
+import { DemoTag } from "../ui";
 
-export default function TopNav() {
-  const { facility, setFacility, site, setSite, camera, setCamera, facilities, sites, cameras, kpis } = useApp();
+export default function TopNav({ onMenu }: { onMenu: () => void }) {
+  const { facility, setFacility, site, setSite, camera, setCamera, facilities, sites, cameras, kpis, demoMode } = useApp();
+  const { mode, setMode, active } = useAnalysis();
+  const navigate = useNavigate();
   const [now, setNow] = React.useState(new Date());
-  React.useEffect(() => { const t = setInterval(() => setNow(new Date()), 1000); return () => clearInterval(t); }, []);
+  React.useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  const chooseVideo = () => {
+    setMode("video");
+    if (active?.status !== "completed") navigate("/video-intelligence");
+  };
+
+  const statusColor =
+    kpis?.overallStatus === "safe" ? "bg-success" : kpis?.overallStatus === "critical" ? "bg-critical" : "bg-amber";
+
   return (
-    <header className="h-16 border-b border-gold/10 glass-strong flex items-center justify-between px-6">
-      <div className="flex items-center gap-3">
-        <select value={facility} onChange={(e) => setFacility(e.target.value)} className="bg-graphite/60 border border-white/10 rounded px-2 py-1 text-sm">
-          {facilities.map((f: any) => <option key={f.id} value={f.id}>{f.name}</option>)}
-        </select>
-        <select value={site} onChange={(e) => setSite(e.target.value)} className="bg-graphite/60 border border-white/10 rounded px-2 py-1 text-sm">
-          {sites.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}
-        </select>
-        <select value={camera} onChange={(e) => setCamera(e.target.value)} className="bg-graphite/60 border border-white/10 rounded px-2 py-1 text-sm">
-          {cameras.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
-        </select>
-      </div>
-      <div className="flex items-center gap-4">
-        <div className="flex items-center gap-2 text-xs text-steel">
-          <span className={`w-2 h-2 rounded-full ${kpis?.overallStatus === "safe" ? "bg-emerald-400" : kpis?.overallStatus === "critical" ? "bg-critical" : "bg-amber"} pulse-amber`} />
-          {kpis?.overallStatus?.toUpperCase() || "—"}
+    <header
+      className="h-16 shrink-0 sticky top-0 z-30 flex items-center justify-between gap-3 px-4 md:px-6 border-b border-gold/10"
+      style={{ background: "rgba(9,10,13,0.72)", backdropFilter: "blur(18px) saturate(1.2)", WebkitBackdropFilter: "blur(18px) saturate(1.2)" }}
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        <button type="button" onClick={onMenu} className="md:hidden p-2 -ml-1 rounded-control text-silver hover:text-ivory hover:bg-white/5" aria-label="Open navigation">
+          <Menu size={18} />
+        </button>
+        <div className="hidden sm:flex items-center gap-2 min-w-0">
+          <select value={facility} onChange={(e) => setFacility(e.target.value)} className="field !w-auto !py-1.5 !px-2.5 !text-xs max-w-[150px]" aria-label="Facility">
+            {facilities.map((f: any) => <option key={f.id} value={f.id}>{f.name}</option>)}
+          </select>
+          <select value={site} onChange={(e) => setSite(e.target.value)} className="field !w-auto !py-1.5 !px-2.5 !text-xs max-w-[150px] hidden lg:block" aria-label="Site">
+            {sites.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+          <select value={camera} onChange={(e) => setCamera(e.target.value)} className="field !w-auto !py-1.5 !px-2.5 !text-xs max-w-[150px] hidden xl:block" aria-label="Camera">
+            {cameras.map((c: any) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
         </div>
-        <div className="text-xs text-steel flex items-center gap-1"><Clock size={12} /> {now.toLocaleTimeString()}</div>
-        <button className="relative p-2 rounded hover:bg-white/5"><Bell size={16} /><span className="absolute top-1 right-1 w-2 h-2 bg-critical rounded-full" /></button>
-        <div className="w-8 h-8 rounded-full bg-amber/20 border border-amber/40 flex items-center justify-center text-xs font-bold">RK</div>
+      </div>
+
+      <div className="flex items-center gap-2 md:gap-3 shrink-0">
+        {demoMode && <DemoTag title="Facility records in this build come from seeded demonstration data. Values that are measured live (such as video analysis) are labelled separately." />}
+
+        <div className="flex items-center rounded-control border border-white/10 bg-obsidian/60 p-0.5" role="group" aria-label="Analysis mode">
+          <button
+            type="button"
+            onClick={() => setMode("live")}
+            aria-pressed={mode === "live"}
+            title="LIVE FACILITY MODE"
+            className={`flex items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[10px] font-semibold tracking-[0.08em] transition-colors ${
+              mode === "live" ? "bg-amber/15 text-amber border border-amber/35" : "text-silver hover:text-ivory border border-transparent"
+            }`}
+          >
+            <Radio size={12} />
+            <span className="hidden xl:inline">LIVE FACILITY MODE</span>
+            <span className="xl:hidden">Live</span>
+          </button>
+          <button
+            type="button"
+            onClick={chooseVideo}
+            aria-pressed={mode === "video"}
+            title="VIDEO ANALYSIS MODE"
+            className={`flex items-center gap-1.5 rounded-[8px] px-2.5 py-1.5 text-[10px] font-semibold tracking-[0.08em] transition-colors ${
+              mode === "video" ? "bg-gold/15 text-gold border border-gold/35" : "text-silver hover:text-ivory border border-transparent"
+            }`}
+          >
+            <Clapperboard size={12} />
+            <span className="hidden xl:inline">VIDEO ANALYSIS MODE</span>
+            <span className="xl:hidden">Video</span>
+          </button>
+        </div>
+
+        <div className="hidden lg:flex items-center gap-2 text-xs text-silver" title="Facility status from the current dataset">
+          <span className={`w-2 h-2 rounded-full ${statusColor} pulse-gold`} />
+          <span className="tracking-[0.12em] text-[10px] font-semibold">{kpis?.overallStatus?.toUpperCase() || "—"}</span>
+        </div>
+        <div className="hidden md:flex text-[11px] text-silver items-center gap-1.5 tnum">
+          <Clock size={12} className="text-gold/80" />
+          {now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+        </div>
+        <Link to="/app/incidents" className="relative p-2 rounded-control hover:bg-white/5 text-silver hover:text-ivory transition-colors" aria-label="Open incidents">
+          <Bell size={16} />
+        </Link>
+        <Link to="/app/settings" className="w-8 h-8 rounded-full bg-gradient-to-br from-gold/35 to-orange/20 border border-gold/45 flex items-center justify-center text-[11px] font-bold text-ivory" aria-label="Open settings">
+          RK
+        </Link>
       </div>
     </header>
   );

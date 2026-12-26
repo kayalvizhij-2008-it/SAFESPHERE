@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from "react";
 import * as api from "../lib/api";
-import { Card, Title, Sub } from "../components/ui";
+import { useAnalysis } from "../context/AnalysisContext";
+import { Card, Title, Sub, PageHeader, DemoTag, Badge } from "../components/ui";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
 
 export default function PPE() {
+  const { mode, active } = useAnalysis();
   const [events, setEvents] = useState<any[]>([]);
-  useEffect(() => { api.get("/events?kind=ppe&limit=500").then(setEvents).catch(() => {}); }, []);
+  const [caps, setCaps] = useState<any>(null);
+  useEffect(() => { api.get("/events?kind=ppe&limit=500").then(setEvents).catch(() => {}); api.get("/cv/capabilities").then(setCaps).catch(() => {}); }, []);
 
   const missingCounts = React.useMemo(() => {
     const c: Record<string, number> = {};
@@ -17,7 +20,18 @@ export default function PPE() {
 
   return (
     <div className="p-6 space-y-4">
-      <div><Title>PPE Intelligence</Title><Sub>Helmet and vest compliance tracking.</Sub></div>
+      <PageHeader eyebrow="PPE Intelligence" title="PPE Intelligence" subtitle="Helmet and vest compliance tracking." />
+      {caps && !caps.ppe_detection?.available && (
+        <Card className="border-amber/30">
+          <div className="text-sm text-amber font-medium">PPE model unavailable</div>
+          <div className="text-xs text-silver mt-1">PPE detection requires trained model weights that are not bundled in this build. Live facility PPE events are shown when available; uploaded video does not report PPE.</div>
+        </Card>
+      )}
+      {mode === "video" && active?.status === "completed" && (
+        <Card className="border-gold/20">
+          <div className="text-xs text-gold">Video Analysis Mode · PPE is not measured for uploaded video. Showing live facility events only.</div>
+        </Card>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Card><div className="text-xs text-steel">Total PPE Events</div><div className="text-3xl font-display font-bold mt-2">{events.length}</div></Card>
         <Card><div className="text-xs text-steel">High Severity</div><div className="text-3xl font-display font-bold mt-2">{events.filter((e) => e.severity === "high" || e.severity === "critical").length}</div></Card>

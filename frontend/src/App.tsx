@@ -2,6 +2,7 @@ import React, { Suspense, lazy } from "react";
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { AppProvider } from "./context/AppContext";
+import { AnalysisProvider } from "./context/AnalysisContext";
 import GlobalBackground from "./components/GlobalBackground";
 import CustomCursor from "./components/CustomCursor";
 
@@ -10,6 +11,7 @@ const Shell = lazy(() => import("./components/layout/Shell"));
 const CommandCenter = lazy(() => import("./pages/CommandCenter"));
 const DigitalTwin = lazy(() => import("./pages/DigitalTwin"));
 const LiveMonitoring = lazy(() => import("./pages/LiveMonitoring"));
+const VideoIntelligence = lazy(() => import("./pages/VideoIntelligence"));
 const PPE = lazy(() => import("./pages/PPE"));
 const RestrictedZones = lazy(() => import("./pages/RestrictedZones"));
 const MachineProximity = lazy(() => import("./pages/MachineProximity"));
@@ -24,7 +26,8 @@ const Copilot = lazy(() => import("./pages/Copilot"));
 
 function LoadingFallback() {
   return (
-    <div className="min-h-screen flex items-center justify-center text-steel text-sm">
+    <div className="min-h-screen flex items-center justify-center text-silver text-sm gap-2">
+      <span className="inline-block w-4 h-4 rounded-full border-2 border-gold/30 border-t-gold spin-slow" />
       Loading…
     </div>
   );
@@ -32,36 +35,40 @@ function LoadingFallback() {
 
 function AnimatedRoutes() {
   const location = useLocation();
+  const reduced = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   return (
-    <AnimatePresence mode="wait">
+    <AnimatePresence mode="wait" initial={false}>
       <motion.div
         key={location.pathname}
-        initial={{ opacity: 0, y: 10 }}
+        initial={reduced ? { opacity: 1 } : { opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: -10 }}
-        transition={{ duration: 0.35, ease: "easeOut" }}
-        style={{ position: "relative", zIndex: 1 }}
+        exit={reduced ? { opacity: 1 } : { opacity: 0, y: -8 }}
+        transition={{ duration: reduced ? 0 : 0.32, ease: [0.2, 0.7, 0.2, 1] }}
+        style={{ position: "relative", zIndex: 1, minHeight: "100vh" }}
       >
         <Suspense fallback={<LoadingFallback />}>
-          <Routes location={location} key={location.pathname}>
+          <Routes location={location}>
             <Route path="/" element={<Intro />} />
-            <Route path="/app" element={<Shell />}>
-              <Route index element={<Navigate to="command" replace />} />
-              <Route path="command" element={<CommandCenter />} />
-              <Route path="twin" element={<DigitalTwin />} />
-              <Route path="monitoring" element={<LiveMonitoring />} />
-              <Route path="ppe" element={<PPE />} />
-              <Route path="zones" element={<RestrictedZones />} />
-              <Route path="proximity" element={<MachineProximity />} />
-              <Route path="risk" element={<PredictiveRisk />} />
-              <Route path="incidents" element={<Incidents />} />
-              <Route path="analytics" element={<Analytics />} />
-              <Route path="compliance" element={<Compliance />} />
-              <Route path="workforce" element={<Workforce />} />
-              <Route path="reports" element={<Reports />} />
-              <Route path="settings" element={<Settings />} />
-              <Route path="copilot" element={<Copilot />} />
+            <Route path="/app" element={<Navigate to="/app/command" replace />} />
+            <Route element={<Shell />}>
+              <Route path="/app/command" element={<CommandCenter />} />
+              <Route path="/app/twin" element={<DigitalTwin />} />
+              <Route path="/app/monitoring" element={<LiveMonitoring />} />
+              <Route path="/video-intelligence" element={<VideoIntelligence />} />
+              <Route path="/app/ppe" element={<PPE />} />
+              <Route path="/app/zones" element={<RestrictedZones />} />
+              <Route path="/app/proximity" element={<MachineProximity />} />
+              <Route path="/app/risk" element={<PredictiveRisk />} />
+              <Route path="/app/incidents" element={<Incidents />} />
+              <Route path="/app/analytics" element={<Analytics />} />
+              <Route path="/app/compliance" element={<Compliance />} />
+              <Route path="/app/workforce" element={<Workforce />} />
+              <Route path="/app/reports" element={<Reports />} />
+              <Route path="/app/settings" element={<Settings />} />
+              <Route path="/app/copilot" element={<Copilot />} />
             </Route>
+            <Route path="/command" element={<Navigate to="/app/command" replace />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </Suspense>
       </motion.div>
@@ -72,9 +79,11 @@ function AnimatedRoutes() {
 export default function App() {
   return (
     <AppProvider>
-      <GlobalBackground />
-      <CustomCursor />
-      <AnimatedRoutes />
+      <AnalysisProvider>
+        <GlobalBackground />
+        <CustomCursor />
+        <AnimatedRoutes />
+      </AnalysisProvider>
     </AppProvider>
   );
 }

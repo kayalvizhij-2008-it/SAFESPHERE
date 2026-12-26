@@ -22,5 +22,5 @@ backend/data/uploads/
 
 # Local environment files
 .env
-.env.*
+.env*
 *.local

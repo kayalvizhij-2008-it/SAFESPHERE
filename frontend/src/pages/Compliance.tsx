@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from "react";
 import * as api from "../lib/api";
-import { Card, Title, Sub } from "../components/ui";
+import { Card, Title, Sub, PageHeader } from "../components/ui";
 
 export default function Compliance() {
   const [settings, setSettings] = useState<any>({});
   useEffect(() => { api.get("/settings").then(setSettings).catch(() => {}); }, []);
   return (
     <div className="p-6 space-y-4">
-      <div><Title>Compliance Center</Title><Sub>Safety policies, thresholds and audit configuration.</Sub></div>
+      <PageHeader eyebrow="Compliance" title="Compliance Center" subtitle="Safety policies, thresholds and audit configuration." />
       <Card>
         <div className="font-display font-semibold mb-3">Current Settings</div>
         <pre className="text-xs text-steel bg-obsidian/40 p-3 rounded overflow-auto">{JSON.stringify(settings, null, 2)}</pre>

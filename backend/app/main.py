@@ -1,5 +1,6 @@
 import json, datetime, asyncio, uuid, io
-from fastapi import FastAPI, WebSocket, UploadFile, File, Query
+from urllib.parse import urlparse
+from fastapi import FastAPI, WebSocket, UploadFile, File, Query, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
@@ -12,14 +13,20 @@ from app.cv import capabilities, detect_persons_image
 from app.copilot import answer as copilot_answer
 from app.reports import csv_report, pdf_report
 from app.ws import hub
+from app import video_analysis
 
 app = FastAPI(title="SafeSphere AI API")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+app.include_router(video_analysis.router)
 
 @app.on_event("startup")
-def startup():
+async def startup():
     init_db()
     seed_all()
+    video_analysis.bind_loop(asyncio.get_running_loop())
+    # Demo files are served locally; make sure their folder exists.
+    import os
+    os.makedirs(video_analysis.UPLOAD_ROOT, exist_ok=True)
 
 # --- basic entities ---
 @app.get("/api/health")
@@ -41,6 +48,57 @@ def cameras(siteId: str = None):
     if siteId:
         return q("SELECT * FROM cameras WHERE site_id=?", (siteId,))
     return q("SELECT * FROM cameras")
+
+@app.get("/api/cameras/capabilities")
+def camera_capabilities():
+    return {
+        "browserPlayback": {
+            "available": True,
+            "formats": ["MP4 (H.264/AAC)", "WebM", "HLS (.m3u8) where the browser supports it"],
+            "note": "A camera can play in the browser only when it exposes an HTTP(S) stream that the browser can decode.",
+        },
+        "rtsp": {
+            "available": False,
+            "reason": "Browsers cannot play RTSP directly. An RTSP camera needs a gateway such as MediaMTX to republish it as HLS or WebRTC. No gateway is configured in this project.",
+            "setup": [
+                "Run a stream gateway (for example MediaMTX) next to the backend.",
+                "Point the gateway at the camera RTSP URL.",
+                "Paste the gateway HLS or WebRTC URL into the camera source field on Live Monitoring.",
+            ],
+        },
+        "onvifDiscovery": {"available": False, "reason": "Camera discovery is not implemented."},
+        "recordedClips": {
+            "available": True,
+            "note": "Use the demo library on Video Intelligence to analyse recorded footage.",
+        },
+        "streamSource": {"kinds": ["unconfigured", "browser_url"], "note": "Only direct browser-playable URLs are accepted."},
+    }
+
+class CameraSource(BaseModel):
+    streamUrl: str | None = None
+
+@app.put("/api/cameras/{cid}/source")
+def set_camera_source(cid: str, body: CameraSource):
+    cam = one("SELECT * FROM cameras WHERE id=?", (cid,))
+    if not cam:
+        raise HTTPException(status_code=404, detail="Camera was not found.")
+    url = (body.streamUrl or "").strip()
+    if not url:
+        exec_sql("UPDATE cameras SET stream_url=NULL, source_kind='unconfigured' WHERE id=?", (cid,))
+        return one("SELECT * FROM cameras WHERE id=?", (cid,))
+    if len(url) > 1000:
+        raise HTTPException(status_code=400, detail="Stream URL is too long.")
+    parsed = urlparse(url)
+    if parsed.scheme.lower() == "rtsp":
+        raise HTTPException(
+            status_code=400,
+            detail="Browsers cannot play RTSP. Republish the camera as HLS or WebRTC with a gateway (for example MediaMTX) and paste that HTTP(S) URL instead.",
+        )
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(status_code=400, detail="Enter a full http:// or https:// stream URL.")
+    exec_sql("UPDATE cameras SET stream_url=?, source_kind='browser_url' WHERE id=?", (url, cid))
+    exec_sql("INSERT INTO audit VALUES (?,?,?,?,?,?)", ("A-" + uuid.uuid4().hex[:8], datetime.datetime.now().isoformat(timespec="seconds"), "operator", "camera_source", cid, "Camera stream URL updated"))
+    return one("SELECT * FROM cameras WHERE id=?", (cid,))
 
 @app.get("/api/zones")
 def zones(siteId: str = None):
@@ -101,12 +159,13 @@ async def create_event(body: dict):
 
 # --- incidents ---
 @app.get("/api/incidents")
-def incidents(status: str = None, severity: str = None):
+def incidents(status: str = None, severity: str = None, limit: int = Query(None, ge=1, le=500)):
     sql = "SELECT * FROM incidents WHERE 1=1"
     params = []
     if status: sql += " AND status=?"; params.append(status)
     if severity: sql += " AND severity=?"; params.append(severity)
     sql += " ORDER BY timestamp DESC"
+    if limit: sql += " LIMIT ?"; params.append(limit)
     rows = q(sql, tuple(params))
     for r in rows:
         r["actions"] = json.loads(r["actions"]) if r["actions"] else []
@@ -173,13 +232,13 @@ def kpis():
         comp = round(100 * sum(1 for w in workers if w["helmet"] and w["vest"]) / len(workers), 1)
     zone_viol = sum(1 for e in events if e["kind"]=="zone")
     prox = sum(1 for e in events if e["kind"]=="proximity")
-    ack_times = []
-    # approx
-    import random; random.seed(1)
-    avg_ack = round(random.uniform(2.5,6.0),1)
     resolved = sum(1 for i in incidents if i["status"] in ("resolved","closed"))
     resolved_rate = round(100*resolved/max(1,len(incidents)),1)
     status = "critical" if crit>0 else ("attention" if open_inc>3 else "safe")
+    try:
+        demo_mode = json.loads((one("SELECT value FROM settings WHERE key='demo_mode'") or {}).get("value") or "true")
+    except Exception:
+        demo_mode = True
     return {
         "overallStatus": status,
         "activeIncidents": open_inc,
@@ -188,8 +247,11 @@ def kpis():
         "ppeCompliance": comp,
         "zoneViolations": zone_viol,
         "proximityWarnings": prox,
-        "avgAckMinutes": avg_ack,
+        # No acknowledgement timestamps are stored, so this value is not measured.
+        "avgAckMinutes": None,
+        "avgAckNote": "Not measured. Alerts store no acknowledgement timestamp.",
         "resolvedRate": resolved_rate,
+        "dataOrigin": "demo_seed" if demo_mode else "live",
     }
 
 # --- risk ---
@@ -217,7 +279,7 @@ def simulate(body: dict):
 # --- copilot ---
 @app.post("/api/copilot")
 def copilot(body: dict):
-    return copilot_answer(body.get("question",""))
+    return copilot_answer(body.get("question", ""), session_id=body.get("sessionId"))
 
 # --- cv ---
 @app.get("/api/cv/capabilities")

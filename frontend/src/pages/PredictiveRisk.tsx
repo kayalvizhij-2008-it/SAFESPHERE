@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from "react";
 import * as api from "../lib/api";
 import { useApp } from "../context/AppContext";
-import { Card, Title, Sub, Button } from "../components/ui";
+import { useAnalysis } from "../context/AnalysisContext";
+import { Card, Title, Sub, Button, PageHeader } from "../components/ui";
 import { RadarChart, PolarGrid, PolarAngleAxis, Radar, ResponsiveContainer, LineChart, Line, XAxis, YAxis, Tooltip } from "recharts";
 
 export default function PredictiveRisk() {
   const { risk } = useApp();
+  const { mode, active } = useAnalysis();
   const [sim, setSim] = useState<any>(null);
   const [ppeDelta, setPpeDelta] = useState(0);
   const [machDelta, setMachDelta] = useState(0);
@@ -21,7 +23,13 @@ export default function PredictiveRisk() {
 
   return (
     <div className="p-6 space-y-4">
-      <div><Title>Predictive Risk Intelligence</Title><Sub>Configurable risk scoring with scenario simulation. Results are labelled as simulations, not validated predictions.</Sub></div>
+      <PageHeader eyebrow="Predictive Risk" title="Predictive Risk Intelligence" subtitle="Configurable risk scoring with scenario simulation. Results are labelled as simulations, not validated predictions." />
+      {mode === "video" && active?.status === "completed" && (
+        <Card className="border-gold/20">
+          <div className="text-xs text-gold mb-1">Video Analysis Mode</div>
+          <div className="text-sm">Clip risk: <span className="font-bold">{active.risk?.score?.toFixed?.(1)}</span> ({active.risk?.category}) · live facility risk: <span className="font-bold">{risk?.overall ?? "—"}</span> ({risk?.category}).</div>
+        </Card>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <Card>
           <div className="font-display font-semibold mb-3">Current Risk</div>
