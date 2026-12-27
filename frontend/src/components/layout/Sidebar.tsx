@@ -86,7 +86,6 @@ export default function Sidebar({ collapsed, setCollapsed, mobileOpen, setMobile
                   {isActive && <span className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-r-full bg-gold shadow-[0_0_10px_rgba(216,178,106,0.8)]" />}
                   <it.icon size={17} className="shrink-0" />
                   {(!collapsed || true) && <span className={`truncate ${collapsed ? "md:hidden" : ""}`}>{it.label}</span>}
-                  {it.badge && !collapsed && <span className="ml-auto text-[9px] font-bold tracking-wider px-1.5 py-0.5 rounded-pill border border-gold/35 text-gold bg-gold/10">{it.badge}</span>}
                 </>
               )}
             </NavLink>
