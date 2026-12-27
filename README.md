@@ -11,10 +11,10 @@ Full-stack application for industrial safety monitoring, video intelligence, inc
 
 | Component | URL |
 | --- | --- |
-| Frontend (Vercel) | _filled after deployment_ |
-| Backend API (Render) | _filled after deployment_ |
+| Frontend (Vercel) | https://frontend-tau-kohl-99.vercel.app |
+| Backend API (Render) | https://safesphere-ai-api.onrender.com |
 | Database | Neon PostgreSQL (serverless, managed through the Vercel integration) |
-| API docs | `<backend-url>/docs` |
+| API docs | https://safesphere-ai-api.onrender.com/docs |
 
 Seeded demo sign-in: `ravi@safesphere.ai` · `priya@safesphere.ai` · `arjun@safesphere.ai`, initial password `SafeSphere@2026` (set by `SAFESPHERE_DEMO_PASSWORD`). Change it for any real use.
 
@@ -139,10 +139,12 @@ cd frontend && npm run build
 
 Latest verified results (local): 24 pytest tests passed; smoke test passed (analysis completed: 17 frames, 10 workers, 4 findings, risk 65.0 HIGH, PDF report generated); `npm run build` passed; all 17 routes rendered with live API data and no broken images; sign-in, protected routes, workflow updates, settings persistence, downloads and authenticated video playback verified.
 
+Live deployment verified (27 Dec 2026): the Vercel frontend at https://frontend-tau-kohl-99.vercel.app sends all API requests to https://safesphere-ai-api.onrender.com; sign-in with `ravi@safesphere.ai` worked in the browser; Command Center, Safety Analytics and Video Intelligence rendered live data with no console errors; `/api/health` returned `database: postgres`; protected routes returned 401 without a token; the same checks as `scripts/smoke_test.py` passed, including a real analysis on the live server (17 frames, 9 workers, 4 findings, risk 65.0 HIGH, media and PDF report returned, session deleted afterwards).
+
 ## Deployment
 
 - **Frontend:** Vercel project `frontend`, production build with `VITE_API_BASE` set to the Render API URL. `frontend/vercel.json` rewrites all paths to `/index.html` for client-side routing.
-- **Backend:** Render web service `safesphere-api` from `backend/render.yaml` settings: Python runtime, root `backend`, build `pip install -r requirements.txt && python scripts/download_models.py`, start `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, health check `/api/health`, branch `feat/safesphere-rebuild`.
+- **Backend:** Render web service `safesphere-ai-api` from `backend/render.yaml` settings: Python runtime, root `backend`, build `pip install -r requirements.txt && python scripts/download_models.py`, start `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, health check `/api/health`, branch `feat/safesphere-rebuild`.
 - **Database:** Neon PostgreSQL (free plan) created through the Vercel integration; `DATABASE_URL` is a Render environment variable and never stored in the repository.
 
 ## Known limitations
@@ -155,6 +157,7 @@ Latest verified results (local): 24 pytest tests passed; smoke test passed (anal
 - **Risk simulation:** a transparent weighted formula with configurable assumptions, not a validated prediction model.
 - **Response time KPI:** not measured; the database stores no alert acknowledgement timestamps.
 - **Free-tier expiry:** Neon free plan and Render free web service are subject to provider limits (idle spin-down/first-request cold start). Review plans for long-term production use.
+- **Free-tier analysis speed:** on the Render free CPU, one 17-frame clip takes about 5 minutes to analyse. The smoke test waits up to 7 minutes for the analysis.
 - **No self-service password reset:** users are seeded; changing the demo password requires `SAFESPHERE_DEMO_PASSWORD` before first seed or re-running credential setup.
 - **Incident evidence:** incident records store no image evidence; evidence frames belong to video analysis findings.
 

@@ -92,7 +92,7 @@ def main():
     status, session = request(base, f"/api/video-analysis/sessions/{sid}/start", "POST", token=token)
     check("start analysis", status == 200, session.get("status", ""))
 
-    deadline = time.time() + 240
+    deadline = time.time() + 420  # free-tier CPUs can take ~5 min for one clip
     session = {}
     while time.time() < deadline:
         status, session = request(base, f"/api/video-analysis/sessions/{sid}", token=token)
