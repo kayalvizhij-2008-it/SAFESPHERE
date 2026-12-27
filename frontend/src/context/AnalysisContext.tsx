@@ -93,8 +93,12 @@ export function AnalysisProvider({ children }: { children: React.ReactNode }) {
           setActiveId(null);
           activeIdRef.current = null;
           try { localStorage.removeItem(LS_ACTIVE); } catch { /* ignore */ }
-          setMode("live");
+          const first = list.find((s: any) => s.status === "completed") || list[0];
+          if (first) await selectSession(first.id);
         }
+      } else {
+        const first = list.find((s: any) => s.status === "completed") || list[0];
+        if (first) await selectSession(first.id);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps

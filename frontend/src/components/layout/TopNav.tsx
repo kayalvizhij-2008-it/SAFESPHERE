@@ -1,14 +1,17 @@
 import React from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Bell, Clock, Menu, Radio, Clapperboard } from "lucide-react";
+import { Bell, Clock, Menu, Radio, Clapperboard, LogOut } from "lucide-react";
 import { useApp } from "../../context/AppContext";
 import { useAnalysis } from "../../context/AnalysisContext";
+import { useAuth, ROLE_LABEL } from "../../context/AuthContext";
 import { DemoTag } from "../ui";
 
 export default function TopNav({ onMenu }: { onMenu: () => void }) {
   const { facility, setFacility, site, setSite, camera, setCamera, facilities, sites, cameras, kpis, demoMode } = useApp();
   const { mode, setMode, active } = useAnalysis();
+  const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const initials = (user?.name || "SS").split(" ").map((p) => p[0]).slice(0, 2).join("").toUpperCase();
   const [now, setNow] = React.useState(new Date());
   React.useEffect(() => {
     const t = setInterval(() => setNow(new Date()), 1000);
@@ -32,7 +35,7 @@ export default function TopNav({ onMenu }: { onMenu: () => void }) {
         <button type="button" onClick={onMenu} className="md:hidden p-2 -ml-1 rounded-control text-silver hover:text-ivory hover:bg-white/5" aria-label="Open navigation">
           <Menu size={18} />
         </button>
-        <div className="hidden sm:flex items-center gap-2 min-w-0">
+        <div className="hidden 2xl:flex items-center gap-2 min-w-0">
           <select value={facility} onChange={(e) => setFacility(e.target.value)} className="field !w-auto !py-1.5 !px-2.5 !text-xs max-w-[150px]" aria-label="Facility">
             {facilities.map((f: any) => <option key={f.id} value={f.id}>{f.name}</option>)}
           </select>
@@ -88,9 +91,16 @@ export default function TopNav({ onMenu }: { onMenu: () => void }) {
         <Link to="/app/incidents" className="relative p-2 rounded-control hover:bg-white/5 text-silver hover:text-ivory transition-colors" aria-label="Open incidents">
           <Bell size={16} />
         </Link>
-        <Link to="/app/settings" className="w-8 h-8 rounded-full bg-gradient-to-br from-gold/35 to-orange/20 border border-gold/45 flex items-center justify-center text-[11px] font-bold text-ivory" aria-label="Open settings">
-          RK
+        <Link to="/app/settings" className="hidden xl:flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-control border border-white/10 hover:border-gold/35 transition-colors" title={`${user?.name || "User"} · ${ROLE_LABEL[user?.role || ""] || user?.role || ""}`}>
+          <span className="w-7 h-7 rounded-full bg-gradient-to-br from-gold/35 to-orange/20 border border-gold/45 flex items-center justify-center text-[10px] font-bold text-ivory">{initials}</span>
+          <span className="text-left leading-tight">
+            <span className="block text-[11px] text-ivory max-w-[110px] truncate">{user?.name || "Signed in"}</span>
+            <span className="block text-[9px] text-silver uppercase tracking-wider">{ROLE_LABEL[user?.role || ""] || user?.role || ""}</span>
+          </span>
         </Link>
+        <button type="button" onClick={() => { logout(); navigate("/"); }} className="p-2 rounded-control hover:bg-white/5 text-silver hover:text-ivory transition-colors" aria-label="Sign out" title="Sign out">
+          <LogOut size={16} />
+        </button>
       </div>
     </header>
   );

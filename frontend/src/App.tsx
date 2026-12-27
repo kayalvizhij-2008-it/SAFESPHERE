@@ -3,10 +3,12 @@ import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import { AppProvider } from "./context/AppContext";
 import { AnalysisProvider } from "./context/AnalysisContext";
+import { AuthProvider, useAuth } from "./context/AuthContext";
 import GlobalBackground from "./components/GlobalBackground";
 import CustomCursor from "./components/CustomCursor";
 
 const Intro = lazy(() => import("./pages/Intro"));
+const Login = lazy(() => import("./pages/Login"));
 const Shell = lazy(() => import("./components/layout/Shell"));
 const CommandCenter = lazy(() => import("./pages/CommandCenter"));
 const DigitalTwin = lazy(() => import("./pages/DigitalTwin"));
@@ -70,6 +72,7 @@ function AnimatedRoutes() {
               <Route path="/app/copilot" element={<Copilot />} />
             </Route>
             <Route path="/command" element={<Navigate to="/app/command" replace />} />
+            <Route path="/login" element={<Navigate to="/app/command" replace />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </Suspense>
@@ -78,14 +81,37 @@ function AnimatedRoutes() {
   );
 }
 
-export default function App() {
+/** The landing page is public. All dashboard routes need a signed-in user. */
+function Gate() {
+  const { user, loading } = useAuth();
+  const location = useLocation();
+
+  if (loading) return <LoadingFallback />;
+
+  const isLanding = location.pathname === "/";
+  if (!user && !isLanding) {
+    return (
+      <Suspense fallback={<LoadingFallback />}>
+        <Login />
+      </Suspense>
+    );
+  }
+
   return (
     <AppProvider>
       <AnalysisProvider>
-        <GlobalBackground />
-        <CustomCursor />
         <AnimatedRoutes />
       </AnalysisProvider>
     </AppProvider>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <GlobalBackground />
+      <CustomCursor />
+      <Gate />
+    </AuthProvider>
   );
 }

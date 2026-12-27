@@ -26,8 +26,8 @@ export default function CustomCursor() {
 
   return (
     <>
-      <div ref={dotRef} aria-hidden="true" style={{ position: "fixed", top: 0, left: 0, width: 8, height: 8, borderRadius: "50%", background: "#D8B26A", boxShadow: "0 0 12px rgba(216,178,106,0.8)", pointerEvents: "none", zIndex: 9998, mixBlendMode: "screen" }} />
-      <div ref={ringRef} aria-hidden="true" style={{ position: "fixed", top: 0, left: 0, width: 32, height: 32, borderRadius: "50%", border: "1px solid rgba(216,178,106,0.4)", pointerEvents: "none", zIndex: 9997 }} />
+      <div ref={dotRef} aria-hidden="true" style={{ position: "fixed", top: 0, left: 0, width: 8, height: 8, borderRadius: "50%", background: "#E9D3A3", boxShadow: "0 0 12px rgba(52,211,153,0.75)", pointerEvents: "none", zIndex: 9998, mixBlendMode: "screen" }} />
+      <div ref={ringRef} aria-hidden="true" style={{ position: "fixed", top: 0, left: 0, width: 32, height: 32, borderRadius: "50%", border: "1px solid rgba(52,211,153,0.42)", pointerEvents: "none", zIndex: 9997 }} />
     </>
   );
 }

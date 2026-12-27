@@ -18,26 +18,26 @@ export function Sub({ children, className = "" }: any) {
 
 export function PageHeader({ title, subtitle, actions, tag, eyebrow }: any) {
   return (
-    <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
+    <div className="page-head flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
       <div className="min-w-0">
-        {eyebrow && <div className="text-[10px] font-semibold tracking-[0.22em] text-gold/80 uppercase mb-1.5">{eyebrow}</div>}
+        {eyebrow && <div className="eyebrow mb-2">{eyebrow}</div>}
         <div className="flex flex-wrap items-center gap-3">
           <Title>{title}</Title>
           {tag}
         </div>
-        {subtitle && <Sub>{subtitle}</Sub>}
+        {subtitle && <Sub className="max-w-3xl">{subtitle}</Sub>}
       </div>
-      {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+      {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
     </div>
   );
 }
 
 export function Kpi({ label, value, hint, tag, accent = "gold" }: any) {
   const bar: Record<string, string> = {
-    gold: "from-gold to-amber",
-    amber: "from-amber to-orange",
+    gold: "from-champagne to-gold",
+    amber: "from-amber to-gold",
     red: "from-critical to-orange",
-    green: "from-success to-gold",
+    green: "from-emerald to-success",
     silver: "from-silver to-silver",
   };
   return (
@@ -112,7 +112,7 @@ export function Progress({ value, className = "" }: { value: number; className?:
   const pct = Math.max(0, Math.min(100, value || 0));
   return (
     <div className={cn("h-1.5 w-full rounded-pill bg-white/[0.07] overflow-hidden", className)}>
-      <div className="h-full rounded-pill bg-gradient-to-r from-gold via-amber to-orange transition-all duration-500" style={{ width: `${pct}%` }} />
+      <div className="h-full rounded-pill bg-gradient-to-r from-emerald via-success to-champagne transition-all duration-500" style={{ width: `${pct}%` }} />
     </div>
   );
 }

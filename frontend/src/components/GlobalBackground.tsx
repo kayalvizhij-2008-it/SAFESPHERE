@@ -17,7 +17,7 @@ export default function GlobalBackground() {
     let reduced = motionQuery.matches;
     let w = 0, h = 0;
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const colors = ["#D8B26A", "#F5C97A", "#F59E0B", "#F4EFE6", "#D96B27"];
+    const colors = ["#D9B878", "#E9D3A3", "#34D399", "#F5F2EA", "#4ADE9B"];
 
     type Spark = { u: number; lane: number; size: number; speed: number; phase: number; twinkle: number; alpha: number; color: string; drift: number };
     type Dust = { x: number; y: number; vx: number; vy: number; r: number; alpha: number; color: string; phase: number };
@@ -94,8 +94,8 @@ export default function GlobalBackground() {
 
       // Soft gold mist behind the river.
       const g = ctx.createRadialGradient(w * 0.55, h * 0.45, 0, w * 0.55, h * 0.45, Math.max(w, h) * 0.72);
-      g.addColorStop(0, "rgba(216,178,106,0.055)");
-      g.addColorStop(0.55, "rgba(245,158,11,0.02)");
+      g.addColorStop(0, "rgba(52,211,153,0.045)");
+      g.addColorStop(0.55, "rgba(217,184,120,0.022)");
       g.addColorStop(1, "rgba(9,10,13,0)");
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, w, h);
@@ -109,7 +109,7 @@ export default function GlobalBackground() {
           if (y === -20) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
-        ctx.strokeStyle = `rgba(216,178,106,${0.045 - b * 0.01})`;
+        ctx.strokeStyle = `rgba(52,211,153,${0.04 - b * 0.009})`;
         ctx.stroke();
       }
 

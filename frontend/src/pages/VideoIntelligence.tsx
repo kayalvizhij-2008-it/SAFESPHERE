@@ -158,9 +158,17 @@ export default function VideoIntelligence() {
     await refreshActive();
   };
 
-  const handleDownload = (format: string) => {
+  const handleDownload = async (format: string) => {
     if (!active) return;
-    window.open(active.reportUrls?.[format] || `/api/video-analysis/sessions/${active.id}/report?format=${format}`, "_blank");
+    setErr("");
+    try {
+      await api.download(
+        `/video-analysis/sessions/${active.id}/report?format=${format}`,
+        `safesphere_${active.id}_video_analysis.${format}`,
+      );
+    } catch (e: any) {
+      setErr(e?.message || "Report download failed.");
+    }
   };
 
   const completed = active?.status === "completed";
@@ -174,13 +182,23 @@ export default function VideoIntelligence() {
         eyebrow="Video Intelligence Engine"
         title="Video Intelligence"
         subtitle="Upload, analyse and review recorded footage. Results feed the rest of the platform in Video Analysis Mode."
+        tag={demoMode
+          ? <DemoTag label="Seeded facility data" title="Facility records come from the seeded demo set. Video analysis runs the real models on the backend." />
+          : <Badge color="green">Backend connected</Badge>}
       />
+
+      <Card className="border-gold/25">
+        <div className="text-sm font-medium text-gold">Real backend analysis pipeline</div>
+        <div className="text-xs text-silver mt-1 leading-relaxed">
+          Videos are uploaded to the SafeSphere API and processed on the server: frame sampling (~1 fps, max 45 frames), YOLOX-S person detection, nd_ppe_yolo11s PPE detection when installed, tracking, temporal rules (PPE persistence threshold) and transparent risk scoring. Findings need human review. Demo clips are credited third-party footage.
+        </div>
+      </Card>
 
       {/* Capabilities strip */}
       <Card>
         <div className="flex flex-wrap items-center gap-3 text-sm">
-          <Badge color={caps?.personDetection?.available ? "green" : "red"}>Person detection: {caps?.personDetection?.available ? "available" : "unavailable"}</Badge>
-          <Badge color={caps?.ppeDetection?.available ? "green" : "red"}>PPE model: {caps?.ppeDetection?.available ? caps.ppeDetection.model : "unavailable"}</Badge>
+          <Badge color={caps?.demoMode ? "gold" : caps?.personDetection?.available ? "green" : "red"}>Person detection: {caps?.demoMode ? "sample simulation" : caps?.personDetection?.available ? "available" : "unavailable"}</Badge>
+          <Badge color={caps?.demoMode ? "gold" : caps?.ppeDetection?.available ? "green" : "red"}>PPE: {caps?.demoMode ? "sample observation" : caps?.ppeDetection?.available ? caps.ppeDetection.model : "unavailable"}</Badge>
           <Badge color={caps?.tracking?.available ? "green" : "steel"}>Tracking: {caps?.tracking?.available ? caps.tracking.method : "unavailable"}</Badge>
           <Badge color="steel">Calibration: {caps?.calibration?.available ? "available" : "not configured"}</Badge>
           <span className="text-xs text-silver ml-auto">Privacy: faces and plates are not stored; only bounding boxes and counts.</span>
@@ -221,8 +239,8 @@ export default function VideoIntelligence() {
       {err && <div className="text-sm text-[#ff8a95]">{err}</div>}
 
       <Card className="border-gold/30">
-        <div className="text-xs text-gold mb-2">Start 90‑second guided demo of a credited clip</div>
-        <Button onClick={runDemoTour} disabled={tourRunning}>{tourRunning ? "Tour running…" : "Start tour"}</Button>
+        <div className="text-xs text-gold mb-2">Run a guided demo: import a credited clip, start the real analysis and open its results</div>
+        <Button onClick={runDemoTour} disabled={tourRunning || !library.length}>{tourRunning ? "Tour running…" : "Run guided demo"}</Button>
       </Card>
 
       {/* Upload + library + URL */}
@@ -275,7 +293,7 @@ export default function VideoIntelligence() {
                   </div>
                   <Button size="sm" variant="secondary" onClick={() => handleLibraryImport(c.id)}>Analyse</Button>
                 </div>
-                {c.poster && <img src={c.poster} alt="" className="mt-2 w-full rounded aspect-video object-cover" />}
+                {c.posterUrl && <img src={c.posterUrl} alt={c.label} className="mt-2 w-full rounded aspect-video object-cover" loading="lazy" />}
               </div>
             ))}
             {library.length === 0 && <div className="text-silver text-sm">No demo clips.</div>}
@@ -373,14 +391,35 @@ export default function VideoIntelligence() {
 
           {completed && (
             <>
+              {/* KPI section */}
+              {(() => {
+                const evs = active.events || [];
+                const critical = evs.filter((e: any) => e.severity === "critical").length;
+                const moderate = evs.filter((e: any) => e.severity === "high" || e.severity === "medium").length;
+                const low = evs.filter((e: any) => e.severity === "low").length;
+                const ppeEvents = evs.filter((e: any) => e.kind === "ppe").length;
+                const uncertain = (detections || []).filter((d: any) => d.status === "Uncertain").length;
+                return (
+                  <div className="vi-kpi-grid">
+                    <div className="vi-kpi"><div className="k">Total findings</div><div className="v">{evs.length}</div><div className="h">Need human review</div></div>
+                    <div className="vi-kpi"><div className="k">PPE findings</div><div className="v" style={{ color: "#f2a93b" }}>{ppeEvents}</div><div className="h">PPE model · persistence rule</div></div>
+                    <div className="vi-kpi"><div className="k">Critical hazards</div><div className="v" style={{ color: "#ff8a95" }}>{critical}</div><div className="h">Immediate review</div></div>
+                    <div className="vi-kpi"><div className="k">Moderate hazards</div><div className="v" style={{ color: "#f2a93b" }}>{moderate}</div><div className="h">High + medium</div></div>
+                    <div className="vi-kpi"><div className="k">Low-risk observations</div><div className="v">{low}</div><div className="h">Routine review</div></div>
+                    <div className="vi-kpi"><div className="k">Workers detected</div><div className="v">{active.summary?.workersDetected ?? "—"}</div><div className="h">Unique tracks</div></div>
+                    <div className="vi-kpi"><div className="k">Uncertain detections</div><div className="v">{uncertain}</div><div className="h">Below confidence threshold</div></div>
+                  </div>
+                );
+              })()}
+
               {/* Player + timeline */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                 <Card className="lg:col-span-2">
                   <div className="font-display font-semibold mb-3">Player</div>
                   <video
                     ref={videoRef}
-                    src={active.mediaUrl}
-                    poster={active.posterUrl}
+                    src={api.withToken(active.mediaUrl)}
+                    poster={api.withToken(active.posterUrl)}
                     controls
                     className="w-full rounded bg-black aspect-video"
                     onTimeUpdate={(e) => setVideoTime((e.target as HTMLVideoElement).currentTime)}
@@ -394,6 +433,19 @@ export default function VideoIntelligence() {
                       currentTime={videoTime}
                       onSeek={seekTo}
                     />
+                  </div>
+                  <div className="mt-4">
+                    <div className="text-xs text-silver mb-2">Interactive timeline events · click to jump to timestamp</div>
+                    <div className="vi-timeline-events">
+                      {(active.events || []).map((ev: any) => (
+                        <button key={ev.id} type="button" className="vi-timeline-event" onClick={() => { setSelectedEvent(ev); seekTo(ev.frameTime || 0); }}>
+                          <span className="t">00:{String(Math.floor(ev.frameTime || 0)).padStart(2, "0")}</span>
+                          <span className="n">{ev.title}</span>
+                          <SeverityBadge severity={ev.severity} />
+                        </button>
+                      ))}
+                      {(active.events || []).length === 0 && <div className="text-xs text-silver">No timeline events in this sample.</div>}
+                    </div>
                   </div>
                 </Card>
 
@@ -458,7 +510,7 @@ export default function VideoIntelligence() {
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                     <div>
                       {selectedEvent.evidenceUrl && (
-                        <img src={selectedEvent.evidenceUrl} alt="evidence" className="w-full rounded aspect-video object-cover bg-black" />
+                        <img src={api.withToken(selectedEvent.evidenceUrl)} alt={`Evidence frame for ${selectedEvent.title}`} className="w-full rounded aspect-video object-cover bg-black" />
                       )}
                       <div className="text-xs text-silver mt-2">
                         Frame {selectedEvent.frameIndex} · {selectedEvent.frameTime?.toFixed?.(2)}s · tracks {selectedEvent.trackingIds?.join(", ") || "—"}
@@ -473,6 +525,14 @@ export default function VideoIntelligence() {
                       </Button>
                     </div>
                     <div className="lg:col-span-2 space-y-3">
+                      <div className="vi-action-grid">
+                        <div className="vi-action-item"><div className="k">What happened?</div><div className="v">{selectedEvent.title}</div></div>
+                        <div className="vi-action-item"><div className="k">Where did it happen?</div><div className="v">Frame {selectedEvent.frameIndex} at {selectedEvent.frameTime?.toFixed?.(1)}s · tracks {selectedEvent.trackingIds?.join(", ") || "demo track"}</div></div>
+                        <div className="vi-action-item"><div className="k">Why is it dangerous?</div><div className="v">{selectedEvent.kind === "proximity" ? "A worker near an equipment path can be struck or caught if separation is lost." : selectedEvent.kind === "ppe" ? "Missing protective equipment raises injury risk during normal work tasks." : "Entering or approaching a marked boundary can expose a worker to uncontrolled hazards."}</div></div>
+                        <div className="vi-action-item"><div className="k">What action is required?</div><div className="v">{selectedEvent.recommendation}</div></div>
+                        <div className="vi-action-item"><div className="k">Priority</div><div className="v">{String(selectedEvent.severity || "medium").toUpperCase()} · risk {selectedEvent.riskScore?.toFixed?.(0)} ({selectedEvent.riskCategory})</div></div>
+                        <div className="vi-action-item"><div className="k">Suggested resolution</div><div className="v">{selectedEvent.kind === "proximity" ? "Add a physical walkway barrier and a spotter during peak activity. Verify the change on the next shift." : selectedEvent.kind === "ppe" ? "Pause the task, confirm PPE with the worker, record the correction and hold a short toolbox talk." : "Refresh the boundary marking, restrict access and confirm the control with the area owner."}</div></div>
+                      </div>
                       <div className="text-sm">{selectedEvent.explanation}</div>
                       <div className="text-xs text-silver">{selectedEvent.method}</div>
                       <div className="text-xs text-silver">{selectedEvent.recommendation}</div>
@@ -534,7 +594,7 @@ export default function VideoIntelligence() {
                             <td className="py-1"><Badge color={d.status === "Uncertain" ? "amber" : "steel"}>{d.status}</Badge></td>
                             <td className="py-1 text-silver">[{d.box?.join(", ")}]</td>
                             <td className="py-1 text-silver">{d.trackId || "—"}</td>
-                            <td className="py-1">{d.evidenceUrl ? <a href={d.evidenceUrl} target="_blank" rel="noreferrer" className="text-gold hover:underline">frame</a> : "—"}</td>
+                            <td className="py-1">{d.evidenceUrl ? <a href={api.withToken(d.evidenceUrl)} target="_blank" rel="noreferrer" className="text-gold hover:underline">frame</a> : "—"}</td>
                           </tr>
                         ))}
                       </tbody>

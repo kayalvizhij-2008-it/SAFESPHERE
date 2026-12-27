@@ -1,44 +1,128 @@
-import json, datetime, asyncio, uuid, io, urllib.request, urllib.error
+import json, datetime, asyncio, uuid, io, os, re, urllib.request, urllib.error
 from urllib.parse import urlparse
-from fastapi import FastAPI, WebSocket, UploadFile, File, Query, HTTPException
+from fastapi import FastAPI, WebSocket, UploadFile, File, Query, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import Response, JSONResponse
 from pydantic import BaseModel
 
-from app.db import init_db, q, one, exec_sql
+from app.db import init_db, q, one, exec_sql, IS_POSTGRES
 from app.seed import seed_all
 from app.risk import compute_risk
-from app.rules import point_in_polygon
-from app.workflow import check_transition
+from app.workflow import check_transition, CANONICAL_NEXT
 from app.cv import capabilities, detect_persons_image
 from app.copilot import answer as copilot_answer
 from app.reports import csv_report, pdf_report
 from app.ws import hub
-from app import video_analysis
+from app.analytics import summary as analytics_summary
+from app import auth, video_analysis
 
-app = FastAPI(title="SafeSphere AI API")
-import os as _os
-_cors = _os.environ.get("SAFESPHERE_CORS_ORIGINS", "*")
-_cors_origins = [o.strip() for o in _cors.split(",") if o.strip()] or ["*"]
-_allow_creds = "*" not in _cors_origins
-app.add_middleware(CORSMiddleware, allow_origins=_cors_origins, allow_methods=["*"], allow_headers=["*"], allow_credentials=_allow_creds)
-app.include_router(video_analysis.router)
+app = FastAPI(
+    title="SafeSphere AI API",
+    version="1.0.0",
+    description=(
+        "REST API for the SafeSphere AI industrial safety platform. "
+        "Facility records are seeded demonstration data while demo_mode is true. "
+        "Video analysis runs real person (YOLOX-S) and PPE (nd_ppe_yolo11s) ONNX models when the model files are installed."
+    ),
+)
+
 
 @app.on_event("startup")
 async def startup():
     init_db()
     seed_all()
+    auth.ensure_user_credentials()
     if not one("SELECT 1 FROM settings WHERE key='ppe_persistence_seconds'"):
         exec_sql("INSERT INTO settings VALUES (?,?)", ("ppe_persistence_seconds", "15"))
     video_analysis.bind_loop(asyncio.get_running_loop())
-    # Demo files are served locally; make sure their folder exists.
-    import os
     os.makedirs(video_analysis.UPLOAD_ROOT, exist_ok=True)
+
+
+# --- authentication gate (all /api routes except health and login) ---
+@app.middleware("http")
+async def require_auth(request: Request, call_next):
+    path = request.url.path
+    if (
+        request.method == "OPTIONS"
+        or not auth.AUTH_REQUIRED
+        or not path.startswith("/api")
+        or path in auth.PUBLIC_PATHS
+        or path.startswith("/api/video-analysis/library/")
+    ):
+        return await call_next(request)
+    user = auth.user_from_request(request)
+    if not user:
+        return JSONResponse({"detail": "Authentication required. Sign in to continue."}, status_code=401)
+    request.state.user = user
+    return await call_next(request)
+
+
+# CORS is added after the auth middleware so error responses also carry CORS headers.
+_cors = os.environ.get("SAFESPHERE_CORS_ORIGINS", "*")
+_cors_origins = [o.strip() for o in _cors.split(",") if o.strip()] or ["*"]
+_allow_creds = "*" not in _cors_origins
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    allow_credentials=_allow_creds,
+)
+app.include_router(video_analysis.router)
 
 # --- basic entities ---
 @app.get("/api/health")
 def health():
-    return {"status":"ok","service":"SafeSphere AI"}
+    return {
+        "status": "ok",
+        "service": "SafeSphere AI",
+        "version": "1.0.0",
+        "database": "postgres" if IS_POSTGRES else "sqlite",
+        "authRequired": auth.AUTH_REQUIRED,
+        "time": datetime.datetime.now().isoformat(timespec="seconds"),
+    }
+
+
+# --- authentication ---
+class LoginBody(BaseModel):
+    email: str
+    password: str
+
+
+@app.get("/api/auth/config")
+def auth_config():
+    return {
+        "authRequired": auth.AUTH_REQUIRED,
+        "demoAccounts": [
+            {"email": email, "role": role, "name": name} for _uid, name, role, email in auth.DEFAULT_USERS
+        ],
+    }
+
+
+@app.post("/api/auth/login")
+def login(body: LoginBody):
+    user = auth.authenticate(body.email, body.password)
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid email or password.")
+    token, exp = auth.make_token(user)
+    exec_sql(
+        "INSERT INTO audit VALUES (?,?,?,?,?,?)",
+        ("A-" + uuid.uuid4().hex[:8], datetime.datetime.now().isoformat(timespec="seconds"),
+         user["name"], "login", user["email"], "Signed in"),
+    )
+    return {
+        "token": token,
+        "expiresAt": datetime.datetime.fromtimestamp(exp).isoformat(timespec="seconds"),
+        "user": user,
+    }
+
+
+@app.get("/api/auth/me")
+def auth_me(request: Request):
+    user = getattr(request.state, "user", None) or auth.user_from_request(request)
+    if not user:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    return user
 
 @app.get("/api/facilities")
 def facilities():
@@ -252,7 +336,7 @@ def workers(siteId: str = None):
 
 @app.get("/api/users")
 def users():
-    return q("SELECT * FROM users")
+    return auth.list_users()
 
 # --- events ---
 @app.get("/api/events")
@@ -282,6 +366,14 @@ async def create_event(body: dict):
     return ev
 
 # --- incidents ---
+def _incident_public(r):
+    if not r:
+        return r
+    r["actions"] = json.loads(r["actions"]) if r.get("actions") else []
+    r["allowedNext"] = CANONICAL_NEXT.get(r.get("status") or "", [])
+    return r
+
+
 @app.get("/api/incidents")
 def incidents(status: str = None, severity: str = None, limit: int = Query(None, ge=1, le=500)):
     sql = "SELECT * FROM incidents WHERE 1=1"
@@ -290,16 +382,15 @@ def incidents(status: str = None, severity: str = None, limit: int = Query(None,
     if severity: sql += " AND severity=?"; params.append(severity)
     sql += " ORDER BY timestamp DESC"
     if limit: sql += " LIMIT ?"; params.append(limit)
-    rows = q(sql, tuple(params))
-    for r in rows:
-        r["actions"] = json.loads(r["actions"]) if r["actions"] else []
-    return rows
+    return [_incident_public(r) for r in q(sql, tuple(params))]
+
 
 @app.get("/api/incidents/{iid}")
 def incident(iid: str):
     r = one("SELECT * FROM incidents WHERE id=?", (iid,))
-    if r: r["actions"] = json.loads(r["actions"]) if r["actions"] else []
-    return r
+    if not r:
+        raise HTTPException(status_code=404, detail="Incident was not found.")
+    return _incident_public(r)
 
 class IncidentUpdate(BaseModel):
     status: str = None
@@ -311,25 +402,25 @@ class IncidentUpdate(BaseModel):
 async def update_incident(iid: str, body: IncidentUpdate):
     inc = one("SELECT * FROM incidents WHERE id=?", (iid,))
     if not inc:
-        return {"error":"not found"}
+        raise HTTPException(status_code=404, detail="Incident was not found.")
     actions = json.loads(inc["actions"]) if inc["actions"] else []
-    if body.status:
+    now = lambda: datetime.datetime.now().isoformat(timespec="seconds")
+    if body.status and body.status != inc["status"]:
         try:
             check_transition(inc["status"], body.status, body.note or "")
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
         exec_sql("UPDATE incidents SET status=? WHERE id=?", (body.status, iid))
-        actions.append({"ts": datetime.datetime.now().isoformat(timespec="seconds"), "actor": body.actor, "note": f"Status changed to {body.status}"})
-        exec_sql("INSERT INTO audit VALUES (?,?,?,?,?,?)", ("A-" + uuid.uuid4().hex[:8], datetime.datetime.now().isoformat(timespec="seconds"), body.actor, "incident_status", iid, f"{inc['status']} -> {body.status}"))
+        actions.append({"ts": now(), "actor": body.actor, "note": f"Status changed to {body.status}"})
+        exec_sql("INSERT INTO audit VALUES (?,?,?,?,?,?)", ("A-" + uuid.uuid4().hex[:8], now(), body.actor, "incident_status", iid, f"{inc['status']} -> {body.status}"))
     if body.assignedTo:
         exec_sql("UPDATE incidents SET assigned_to=? WHERE id=?", (body.assignedTo, iid))
-        actions.append({"ts": datetime.datetime.now().isoformat(timespec="seconds"), "actor": body.actor, "note": f"Assigned to {body.assignedTo}"})
+        actions.append({"ts": now(), "actor": body.actor, "note": f"Assigned to {body.assignedTo}"})
     if body.note:
-        actions.append({"ts": datetime.datetime.now().isoformat(timespec="seconds"), "actor": body.actor, "note": body.note})
+        actions.append({"ts": now(), "actor": body.actor, "note": body.note})
     exec_sql("UPDATE incidents SET actions=? WHERE id=?", (json.dumps(actions), iid))
-    updated = one("SELECT * FROM incidents WHERE id=?", (iid,))
-    updated["actions"] = json.loads(updated["actions"])
-    await hub.broadcast({"type":"incident","data":updated})
+    updated = _incident_public(one("SELECT * FROM incidents WHERE id=?", (iid,)))
+    await hub.broadcast({"type": "incident", "data": updated})
     return updated
 
 # --- alerts ---
@@ -383,6 +474,12 @@ def kpis():
         "dataOrigin": "demo_seed" if demo_mode else "live",
     }
 
+# --- analytics ---
+@app.get("/api/analytics/summary")
+def analytics(rangeKey: str = Query("7d", alias="range", pattern="^(24h|7d|30d)$")):
+    return analytics_summary(rangeKey)
+
+
 # --- risk ---
 @app.get("/api/risk")
 def risk():
@@ -430,15 +527,28 @@ def get_settings():
         except: out[r["key"]] = r["value"]
     return out
 
+class SettingValue(BaseModel):
+    value: object
+
+
 @app.put("/api/settings/{key}")
-def put_setting(key: str, body: dict):
-    val = body.get("value")
+def put_setting(key: str, body: SettingValue):
+    if not re.match(r"^[a-z0-9_]{1,50}$", key):
+        raise HTTPException(status_code=400, detail="Setting key must use lowercase letters, digits and underscores.")
+    val = body.value
     v = json.dumps(val) if not isinstance(val, str) else val
+    if len(v) > 4000:
+        raise HTTPException(status_code=400, detail="Setting value is too large.")
     if one("SELECT 1 FROM settings WHERE key=?", (key,)):
         exec_sql("UPDATE settings SET value=? WHERE key=?", (v, key))
     else:
         exec_sql("INSERT INTO settings VALUES (?,?)", (key, v))
-    return {"ok": True}
+    exec_sql(
+        "INSERT INTO audit VALUES (?,?,?,?,?,?)",
+        ("A-" + uuid.uuid4().hex[:8], datetime.datetime.now().isoformat(timespec="seconds"),
+         "operator", "setting_update", key, str(v)[:200]),
+    )
+    return {"ok": True, "key": key, "value": val}
 
 # --- demo replay ---
 @app.post("/api/demo/replay")
@@ -460,15 +570,19 @@ async def demo_replay():
         eid = "E-DEMO01"
         ts = datetime.datetime.now().isoformat(timespec="seconds")
         try:
-            exec_sql("INSERT OR REPLACE INTO events VALUES (?,?,?,?,?,?,?,?)",
+            exec_sql("DELETE FROM events WHERE id=?", (eid,))
+            exec_sql("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)",
                      (eid,"ppe","high","CAM-02","Z-02","T003",ts,json.dumps({"missing":"helmet","confidence":0.94,"demo":True})))
-        except: pass
+        except Exception:
+            pass
         iid = "INC-DEMO01"
         actions = [{"ts":ts,"actor":"system","note":"Demo event generated"}]
         try:
-            exec_sql("INSERT OR REPLACE INTO incidents VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            exec_sql("DELETE FROM incidents WHERE id=?", (iid,))
+            exec_sql("INSERT INTO incidents VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                      (iid,"ppe","high","CAM-02","Z-02","T003",ts,"PPE Violation Detected (Demo)","Worker T003 without helmet in Z-02 (demo scenario)","detected",None,None,json.dumps(actions)))
-        except: pass
+        except Exception:
+            pass
         await hub.broadcast({"type":"incident","data":{"id":iid,"status":"detected","demo":True}})
     asyncio.create_task(run())
     return {"ok": True, "message": "Demo replay started"}

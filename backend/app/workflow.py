@@ -1,16 +1,30 @@
 """Incident workflow state machine.
 
 Allowed transitions:
-    open -> acknowledged -> investigating -> resolved
+    detected -> acknowledged -> investigating -> resolved -> closed
 A resolution note is required to move to resolved. A bad transition raises
-ValueError; the API returns HTTP 409.
+ValueError; the API returns HTTP 409. Legacy names (open, reviewed, assigned)
+are still accepted for incoming requests so old clients do not break.
 """
 
 NEXT = {
     "open": {"acknowledged"},
+    "detected": {"acknowledged"},
+    "reviewed": {"acknowledged", "investigating"},
     "acknowledged": {"investigating"},
+    "assigned": {"investigating"},
     "investigating": {"resolved"},
-    "resolved": set(),
+    "resolved": {"closed"},
+    "closed": set(),
+}
+
+# Allowed next statuses shown in the UI for each canonical status.
+CANONICAL_NEXT = {
+    "detected": ["acknowledged"],
+    "acknowledged": ["investigating"],
+    "investigating": ["resolved"],
+    "resolved": ["closed"],
+    "closed": [],
 }
 
 

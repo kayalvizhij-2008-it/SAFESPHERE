@@ -2,7 +2,7 @@ import React from "react";
 import { NavLink } from "react-router-dom";
 import {
   LayoutDashboard, Box, Video, Clapperboard, Shield, AlertTriangle, Cpu, TrendingUp,
-  FileText, BarChart3, ClipboardList, Users, MessageSquare, Settings, ChevronLeft, ChevronRight, FileBarChart, X,
+  FileText, BarChart3, ClipboardList, Users, MessageSquare, Settings, ChevronLeft, ChevronRight, FileBarChart, X, Gauge,
 } from "lucide-react";
 import { useAnalysis } from "../../context/AnalysisContext";
 
@@ -10,13 +10,14 @@ const items = [
   { to: "/app/command", label: "Command Center", icon: LayoutDashboard },
   { to: "/app/twin", label: "Digital Twin", icon: Box },
   { to: "/app/monitoring", label: "Live Monitoring", icon: Video },
-  { to: "/video-intelligence", label: "Video Intelligence", icon: Clapperboard, badge: "AI" },
+  { to: "/video-intelligence", label: "Video Intelligence", icon: Clapperboard },
   { to: "/app/ppe", label: "PPE Intelligence", icon: Shield },
   { to: "/app/zones", label: "Restricted Zones", icon: AlertTriangle },
   { to: "/app/proximity", label: "Machine Proximity", icon: Cpu },
   { to: "/app/risk", label: "Predictive Risk", icon: TrendingUp },
   { to: "/app/incidents", label: "Incident Intelligence", icon: FileText },
   { to: "/app/analytics", label: "Safety Analytics", icon: BarChart3 },
+  { to: "/app/metrics", label: "Model Metrics", icon: Gauge },
   { to: "/app/compliance", label: "Compliance Center", icon: ClipboardList },
   { to: "/app/workforce", label: "Workforce Safety", icon: Users },
   { to: "/app/reports", label: "Reports", icon: FileBarChart },

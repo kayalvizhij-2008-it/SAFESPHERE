@@ -2,12 +2,10 @@ fastapi
 uvicorn[standard]
 pydantic
 numpy
-opencv-python
+opencv-python-headless
 onnxruntime
-torch
 reportlab
 python-multipart
 websockets
-sqlalchemy
 Pillow
-pandas
+psycopg2-binary

@@ -60,15 +60,29 @@ def _video_answer(question, sid):
         }
 
     if any(k in ql for k in ("ppe", "helmet", "vest", "glove", "goggle", "protective")):
-        return {
-            **base,
-            "answer": (
-                "PPE compliance is not measured in this analysis. No trained PPE model is installed, so the engine cannot tell "
-                f"whether workers wore helmets, vests or gloves. The person detector counted {summary.get('workersDetected', 0)} worker(s) "
-                f"across {summary.get('framesSampled', 0)} sampled frames. To check PPE, review the clip yourself or install a licensed PPE model."
-            ),
-            "evidence": [ev_ref(e) for e in events[:3]],
-        }
+        ppe_events = [e for e in events if e["kind"] == "ppe"]
+        try:
+            from app.ppe import ppe_model_status
+            model_ok = bool(ppe_model_status().get("available"))
+        except Exception:
+            model_ok = False
+        if not model_ok:
+            answer = (
+                "PPE detection is unavailable because the PPE model file is not installed on the server. "
+                f"The person detector counted {summary.get('workersDetected', 0)} worker(s) across {summary.get('framesSampled', 0)} sampled frames."
+            )
+        elif ppe_events:
+            parts = [f"{e['title']} at {_fmt_time(e['startTime'])} ({e['severity']} severity, confidence {e['confidence']:.2f})" for e in ppe_events[:5]]
+            answer = (
+                f"The PPE model reported {len(ppe_events)} finding(s): " + "; ".join(parts)
+                + ". Findings use the persistence threshold and should be confirmed by a supervisor. Detections below the confidence threshold are marked Uncertain."
+            )
+        else:
+            answer = (
+                f"The PPE model ran on the sampled frames and raised no confirmed PPE violation for {session.get('title')}. "
+                "Short clips or low-confidence detections can be marked Uncertain. A clear result does not prove full compliance."
+            )
+        return {**base, "answer": answer, "evidence": [ev_ref(e) for e in ppe_events[:5]]}
     if any(k in ql for k in ("fall", "fell", "bending", "collapse", "slip", "trip")):
         found = [e for e in events if e["kind"] == "hazard"]
         if not found:
@@ -109,7 +123,7 @@ def _video_answer(question, sid):
         )
         answer = (
             f"{session.get('title')}: {risk.get('summary', '')} "
-            "PPE, restricted zones and machine clearance are not assessed for uploaded video. "
+            "Restricted zones and machine clearance are not assessed for uploaded video because no camera calibration or zone mapping is available. "
             + (f"Review steps: {recs}" if recs else "No finding-specific action is needed from this clip, but keep normal site controls.")
         )
         return {**base, "answer": answer, "evidence": [ev_ref(e) for e in events[:3]]}
@@ -148,14 +162,14 @@ def _video_answer(question, sid):
                 + "; ".join(parts)
                 + (f" ... and {len(events) - 5} more." if len(events) > 5 else ".")
                 + f" Observed risk: {risk.get('score', 0)}/100 ({risk.get('category', 'LOW')}). "
-                f"Workers counted: {summary.get('workersDetected', 0)}. PPE compliance is not measured."
+                f"Workers counted: {summary.get('workersDetected', 0)}. PPE findings depend on the installed PPE model; review the findings list."
             )
         return {**base, "answer": answer, "evidence": [ev_ref(e) for e in events[:5]]}
     return {
         **base,
         "answer": (
             f"You are in Video Analysis Mode for {session.get('title')} ({sid}). Ask about the summary, workers counted, "
-            "risk, close proximity, possible falls or PPE. Note: PPE, zones and machine clearance are not measured for uploaded video."
+            "risk, close proximity, possible falls or PPE. Note: restricted zones and machine clearance are not measured for uploaded video."
         ),
         "evidence": [],
     }
@@ -178,7 +192,7 @@ def answer(question, session_id=None):
         evidence.append({"type": "events", "count": len(ev)})
         return {"answer": f"Total PPE events: {len(ev)}. Most common missing items: " + ", ".join(f"{k} ({v})" for k, v in top) + ".", "evidence": evidence}
     if "unresolved" in ql or "open incident" in ql:
-        incs = q("SELECT * FROM incidents WHERE status IN ('detected','reviewed','acknowledged','assigned')")
+        incs = q("SELECT * FROM incidents WHERE status IN ('detected','acknowledged','investigating')")
         evidence = [{"type": "incident", "id": i["id"], "ts": i["timestamp"]} for i in incs[:5]]
         return {"answer": f"{len(incs)} incidents are not yet resolved/closed.", "evidence": evidence}
     if "previous shift" in ql or "last shift" in ql:
@@ -196,7 +210,7 @@ def answer(question, session_id=None):
             "answer": (
                 "Video analysis lives on the Video Intelligence page. Open a demo clip or upload a recording, then start the analysis. "
                 "When a session is complete, questions you ask here are answered from that session's results. "
-                "PPE compliance is not measured because no PPE model is installed."
+                "Person and PPE detection run only when their model files are installed on the server."
             ),
             "evidence": [],
         }
