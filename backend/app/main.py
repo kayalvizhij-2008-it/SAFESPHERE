@@ -1,4 +1,4 @@
-import json, datetime, asyncio, uuid, io
+import json, datetime, asyncio, uuid, io, urllib.request, urllib.error
 from urllib.parse import urlparse
 from fastapi import FastAPI, WebSocket, UploadFile, File, Query, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,6 +28,8 @@ app.include_router(video_analysis.router)
 async def startup():
     init_db()
     seed_all()
+    if not one("SELECT 1 FROM settings WHERE key='ppe_persistence_seconds'"):
+        exec_sql("INSERT INTO settings VALUES (?,?)", ("ppe_persistence_seconds", "15"))
     video_analysis.bind_loop(asyncio.get_running_loop())
     # Demo files are served locally; make sure their folder exists.
     import os
@@ -82,15 +84,88 @@ def camera_capabilities():
 class CameraSource(BaseModel):
     streamUrl: str | None = None
 
-@app.put("/api/cameras/{cid}/source")
-def set_camera_source(cid: str, body: CameraSource):
+CAMERA_STATES = ("connecting", "connected", "disconnected", "error", "demo")
+
+def _camera_row(cid):
     cam = one("SELECT * FROM cameras WHERE id=?", (cid,))
     if not cam:
         raise HTTPException(status_code=404, detail="Camera was not found.")
+    if not cam.get("state"):
+        cam["state"] = "disconnected"
+    return cam
+
+def _set_camera_state(cid, state, error=None, retry=False):
+    if state not in CAMERA_STATES:
+        raise ValueError(f"Unknown camera state: {state}")
+    ts = datetime.datetime.now().isoformat(timespec="seconds")
+    online = 1 if state in ("connected", "demo") else 0
+    if retry:
+        exec_sql(
+            "UPDATE cameras SET state=?, last_error=?, last_checked_at=?, retry_count=COALESCE(retry_count,0)+1, status=? WHERE id=?",
+            (state, error, ts, "online" if online else "offline", cid),
+        )
+    else:
+        exec_sql(
+            "UPDATE cameras SET state=?, last_error=?, last_checked_at=?, status=? WHERE id=?",
+            (state, error, ts, "online" if online else "offline", cid),
+        )
+
+def _probe_stream_url(url):
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "SafeSphereCameraProbe/1.0", "Accept": "*/*", "Range": "bytes=0-1023"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            code = getattr(resp, "status", 200)
+            ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            try:
+                resp.read(1024)
+            except Exception:
+                pass
+            if 200 <= code < 400:
+                if ctype.startswith("text/html"):
+                    return False, "The URL returned an HTML page, not a video stream."
+                return True, None
+            return False, f"Stream responded with HTTP {code}."
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            return False, f"Stream denied access (HTTP {exc.code})."
+        return False, f"Stream responded with HTTP {exc.code}."
+    except Exception as exc:
+        return False, f"Could not reach the stream URL: {exc}"
+
+def _connect_camera(cid, retry=False):
+    cam = _camera_row(cid)
+    if cam.get("is_demo") and cam.get("state") == "demo":
+        return cam
+    url = (cam.get("stream_url") or "").strip()
+    _set_camera_state(cid, "connecting", None, retry=retry)
+    if not url:
+        _set_camera_state(cid, "error", "No stream URL is configured. Add a browser-playable HTTP(S) URL and retry.")
+        return _camera_row(cid)
+    ok, err = _probe_stream_url(url)
+    _set_camera_state(cid, "connected" if ok else "error", err)
+    exec_sql(
+        "INSERT INTO audit VALUES (?,?,?,?,?,?)",
+        ("A-" + uuid.uuid4().hex[:8], datetime.datetime.now().isoformat(timespec="seconds"),
+         "system", "camera_connect", cid, ("Connected" if ok else f"Error: {err}")),
+    )
+    return _camera_row(cid)
+
+@app.get("/api/cameras/{cid}")
+def get_camera(cid: str):
+    return _camera_row(cid)
+
+@app.put("/api/cameras/{cid}/source")
+def set_camera_source(cid: str, body: CameraSource):
+    cam = _camera_row(cid)
     url = (body.streamUrl or "").strip()
     if not url:
-        exec_sql("UPDATE cameras SET stream_url=NULL, source_kind='unconfigured' WHERE id=?", (cid,))
-        return one("SELECT * FROM cameras WHERE id=?", (cid,))
+        exec_sql("UPDATE cameras SET stream_url=NULL, source_kind='unconfigured', is_demo=0 WHERE id=?", (cid,))
+        _set_camera_state(cid, "disconnected")
+        return _camera_row(cid)
     if len(url) > 1000:
         raise HTTPException(status_code=400, detail="Stream URL is too long.")
     parsed = urlparse(url)
@@ -101,9 +176,30 @@ def set_camera_source(cid: str, body: CameraSource):
         )
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise HTTPException(status_code=400, detail="Enter a full http:// or https:// stream URL.")
-    exec_sql("UPDATE cameras SET stream_url=?, source_kind='browser_url' WHERE id=?", (url, cid))
+    exec_sql("UPDATE cameras SET stream_url=?, source_kind='browser_url', is_demo=0 WHERE id=?", (url, cid))
     exec_sql("INSERT INTO audit VALUES (?,?,?,?,?,?)", ("A-" + uuid.uuid4().hex[:8], datetime.datetime.now().isoformat(timespec="seconds"), "operator", "camera_source", cid, "Camera stream URL updated"))
-    return one("SELECT * FROM cameras WHERE id=?", (cid,))
+    return _connect_camera(cid, retry=False)
+
+@app.post("/api/cameras/{cid}/connect")
+def connect_camera(cid: str):
+    return _connect_camera(cid, retry=False)
+
+@app.post("/api/cameras/{cid}/retry")
+def retry_camera(cid: str):
+    return _connect_camera(cid, retry=True)
+
+@app.post("/api/cameras/{cid}/disconnect")
+def disconnect_camera(cid: str):
+    _camera_row(cid)
+    _set_camera_state(cid, "disconnected")
+    return _camera_row(cid)
+
+@app.post("/api/cameras/{cid}/demo")
+def demo_camera(cid: str):
+    _camera_row(cid)
+    exec_sql("UPDATE cameras SET is_demo=1 WHERE id=?", (cid,))
+    _set_camera_state(cid, "demo")
+    return _camera_row(cid)
 
 @app.get("/api/zones")
 def zones(siteId: str = None):

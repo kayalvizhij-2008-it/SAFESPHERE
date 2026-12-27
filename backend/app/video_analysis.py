@@ -3,15 +3,18 @@
 Real analysis pipeline on uploaded or library video:
   1. Validate the file (type, size, duration, decodability).
   2. Sample frames evenly (about 1 frame/second, capped to keep CPU use sane).
-  3. Detect people in each sampled frame with YOLOX-S (ONNX, COCO person class).
-  4. Link detections into short tracks (IoU + centre-distance association).
-  5. Derive temporal findings only from observable evidence:
+  3. Detect people with YOLOX-S (ONNX, COCO person class).
+  4. Detect helmet and vest with the nd_ppe_yolo11s ONNX model when installed.
+  5. Link detections into short tracks (IoU + centre-distance association).
+  6. Derive temporal findings only from observable evidence:
        - workers staying in close proximity (image-space heuristic),
-       - possible fall or bending (body-box aspect-ratio heuristic).
-     PPE, restricted zones and machine clearance are NOT measured because no
-     trained models or camera calibration are available.
-  6. Score risk with transparent rules (severity is separate from confidence).
-  7. Save annotated evidence frames, structured results and reports.
+       - possible fall or bending (body-box aspect-ratio heuristic),
+       - PPE violations that last for the persistence threshold.
+     Restricted zones and machine clearance are NOT measured because no camera
+     calibration or zone mapping is available for uploaded video.
+  7. Score risk with transparent rules (severity is separate from confidence).
+  8. Save annotated evidence frames, per-detection rows and reports.
+     Detections below the confidence threshold are marked Uncertain.
 """
 import asyncio
 import csv
@@ -44,7 +47,15 @@ from app.cv import (
     detect_persons,
     person_model_status,
 )
-from app.ppe import detect_ppe, ppe_status, ppe_model_status
+from app.ppe import (
+    CONF_THRESHOLD as PPE_CONF_THRESHOLD,
+    LOW_CONFIDENCE as PPE_LOW_CONFIDENCE,
+    detect_ppe,
+    ppe_model_status,
+    ppe_status,
+    ppe_status_detailed,
+    confidence_status,
+)
 from app.persistence import confirmed_violations
 from app.db import exec_sql, one, q
 
@@ -184,6 +195,8 @@ def _public_session(row, with_events=False):
 
 
 def _event_public(row):
+    confidence = row["confidence"]
+    det_status = row.get("detection_status") or confidence_status(confidence)
     return {
         "id": row["id"],
         "sessionId": row["session_id"],
@@ -192,7 +205,10 @@ def _event_public(row):
         "severity": row["severity"],
         "riskScore": row["risk_score"],
         "riskCategory": row["risk_category"],
-        "confidence": row["confidence"],
+        "confidence": confidence,
+        "confidenceStatus": det_status,
+        "className": row.get("class_name"),
+        "box": _json_load(row.get("box"), None),
         "method": row["method"],
         "frameIndex": row["frame_index"],
         "frameTime": row["frame_time"],
@@ -217,6 +233,36 @@ def list_events(sid):
         "SELECT * FROM video_events WHERE session_id=? ORDER BY start_time ASC, id ASC", (sid,)
     )
     return [_event_public(r) for r in rows]
+
+
+def _detection_public(row):
+    sid = row["session_id"]
+    frame_index = row["frame_index"]
+    return {
+        "id": row["id"],
+        "sessionId": sid,
+        "frameIndex": frame_index,
+        "timestamp": row["timestamp"],
+        "className": row["class_name"],
+        "confidence": row["confidence"],
+        "box": _json_load(row["box"], []),
+        "trackId": row["track_id"],
+        "status": row["status"] or confidence_status(row["confidence"]),
+        "lowConfidence": (row["status"] or confidence_status(row["confidence"])) == "Uncertain",
+        "evidenceFrame": row["evidence_frame"],
+        "evidenceUrl": (
+            f"/api/video-analysis/sessions/{sid}/frames/{frame_index}"
+            if row.get("evidence_frame") else None
+        ),
+    }
+
+
+def list_detections(sid):
+    rows = q(
+        "SELECT * FROM video_detections WHERE session_id=? ORDER BY timestamp ASC, frame_index ASC, id ASC",
+        (sid,),
+    )
+    return [_detection_public(r) for r in rows]
 
 
 def _notify(payload):
@@ -599,6 +645,7 @@ def delete_session(sid):
     if flag is not None:
         flag.set()
     exec_sql("DELETE FROM video_events WHERE session_id=?", (sid,))
+    exec_sql("DELETE FROM video_detections WHERE session_id=?", (sid,))
     exec_sql("DELETE FROM video_sessions WHERE id=?", (sid,))
     if flag is None:
         sdir = meta.get("_dir")
@@ -632,7 +679,6 @@ def review_event(sid, eid, body):
 
 def _ppe_cap_for_video():
     try:
-        from app.ppe import ppe_model_status
         st = ppe_model_status()
     except Exception as exc:
         return {"available": False, "reason": f"PPE module could not be loaded: {exc}"}
@@ -641,11 +687,20 @@ def _ppe_cap_for_video():
             "available": True,
             "model": st["model"],
             "license": st["license"],
+            "dataset": st.get("dataset"),
+            "datasetSource": st.get("datasetSource"),
             "classes": st["classes"],
             "confidenceThreshold": st["confidenceThreshold"],
-            "note": "Helmet and vest compliance per person. AGPL-3.0 (Ultralytics YOLO).",
+            "lowConfidenceThreshold": st.get("lowConfidenceThreshold"),
+            "source": st.get("source"),
+            "note": "Helmet and vest detection per person. Low-confidence boxes are marked Uncertain. Model card: MIT. YOLO11s/Ultralytics: AGPL-3.0.",
         }
-    return {"available": False, "reason": st.get("error") or "No trained PPE model installed.", "license": st.get("license"), "source": st.get("source")}
+    return {
+        "available": False,
+        "reason": st.get("error") or "No trained PPE model installed.",
+        "model": st.get("model"), "dataset": st.get("dataset"),
+        "license": st.get("license"), "source": st.get("source"),
+    }
 
 def video_analysis_capabilities():
     status = person_model_status()
@@ -676,6 +731,10 @@ def video_analysis_capabilities():
             "available": status["available"],
             "method": "Image-space distance between workers, scaled by body height. Not a metric measurement.",
         },
+        "calibration": {
+            "available": False,
+            "reason": "Camera calibration is not configured. Pixel distances are not converted to metres.",
+        },
         "supportedFormats": ["mp4", "m4v", "mov", "webm", "mkv"],
         "maxUploadMB": MAX_UPLOAD_BYTES // (1024 * 1024),
         "maxDurationSeconds": int(MAX_DURATION_SEC),
@@ -699,6 +758,7 @@ def start_analysis(sid):
     if not status["available"]:
         raise HTTPException(status_code=503, detail=status["error"] or "Person detection model is unavailable.")
     exec_sql("DELETE FROM video_events WHERE session_id=?", (sid,))
+    exec_sql("DELETE FROM video_detections WHERE session_id=?", (sid,))
     flag = threading.Event()
     _cancel_flags[sid] = flag
     exec_sql(
@@ -813,6 +873,31 @@ def _track_detections(frames):
     return tracks, frames
 
 
+def _annotate_ppe_frame(img, ppe_dets):
+    """Draw PPE boxes on an evidence frame. Weak boxes are labelled Uncertain."""
+    out = img.copy()
+    for label, conf, box in ppe_dets or []:
+        x1, y1, x2, y2 = [int(v) for v in box]
+        uncertain = confidence_status(conf, PPE_LOW_CONFIDENCE) == "Uncertain"
+        color = (120, 120, 120) if uncertain else ((80, 190, 100) if label in ("helmet", "vest") else (70, 100, 230))
+        cv2.rectangle(out, (x1, y1), (x2, y2), color, 2, cv2.LINE_AA)
+        text = f"{label} {conf:.2f}" + (" Uncertain" if uncertain else "")
+        (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+        ty = min(out.shape[0] - 1, y2 + th + 8)
+        cv2.rectangle(out, (x1, ty - th - 6), (min(out.shape[1] - 1, x1 + tw + 8), ty + 4), (9, 10, 13), -1)
+        cv2.putText(out, text, (x1 + 4, ty - 1), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
+    return out
+
+
+def _track_for_ppe_box(box, person_dets):
+    cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
+    for d in person_dets or []:
+        b = d.get("box") or []
+        if len(b) == 4 and b[0] <= cx <= b[2] and b[1] <= cy <= b[3]:
+            return d.get("trackId")
+    return None
+
+
 def _category_from_score(score):
     if score >= RISK_THRESHOLDS["critical"]:
         return "CRITICAL"
@@ -883,12 +968,15 @@ def _derive_events(frames, tracks, interval):
         confidence = round(sum(confidences) / len(confidences), 3) if confidences else None
         severity = "medium" if (duration >= 2.0 or min_ratio < 0.7) else "low"
         score, category, factor = _assess_risk(severity, duration)
+        first_person = next((d for d in first["detections"] if d.get("trackId") in (t1, t2)), None)
         events.append(
             {
                 "kind": "proximity",
                 "title": "Workers in close proximity",
                 "severity": severity,
                 "confidence": confidence,
+                "className": "person",
+                "box": first_person["box"] if first_person else None,
                 "method": "heuristic",
                 "frameIndex": first["index"],
                 "frameTime": first["time"],
@@ -967,6 +1055,8 @@ def _derive_events(frames, tracks, interval):
                             "title": "Possible fall or bending — needs review",
                             "severity": "medium",
                             "confidence": confidence,
+                            "className": "person",
+                            "box": det["box"],
                             "method": "heuristic",
                             "frameIndex": fr["index"],
                             "frameTime": fr["time"],
@@ -1008,38 +1098,69 @@ def _derive_events(frames, tracks, interval):
     ppe_available = any(f.get("ppeAvailable") for f in frames)
     if ppe_available:
         observations = []
+        obs_rows = []
         for fr in frames:
             for d in fr["detections"]:
                 tid = d.get("trackId")
                 if not tid:
                     continue
                 ppe = d.get("ppe") or {}
-                if ppe.get("helmet") == "missing":
-                    observations.append((fr["time"], tid, "no_helmet"))
-                if ppe.get("vest") == "missing":
-                    observations.append((fr["time"], tid, "no_vest"))
+                detail = d.get("ppeDetail") or {}
+                for item, vtype in (("helmet", "no_helmet"), ("vest", "no_vest")):
+                    if ppe.get(item) != "missing":
+                        continue
+                    observations.append((fr["time"], tid, vtype))
+                    info = detail.get(item) or {}
+                    obs_rows.append(
+                        {
+                            "time": fr["time"],
+                            "track": tid,
+                            "type": vtype,
+                            "confidence": info.get("confidence"),
+                            "box": info.get("box"),
+                            "frameIndex": fr["index"],
+                        }
+                    )
         max_gap = interval * 1.5
         confirmed = confirmed_violations(observations, min_seconds=min_seconds, max_gap=max_gap)
         for c in confirmed:
             tid = c["track"]
             vtype = c["type"]
             label = "Helmet missing" if vtype == "no_helmet" else "Safety vest missing"
+            start_t = c["start"]
+            end_t = start_t + c.get("duration", min_seconds)
+            support = [
+                r for r in obs_rows
+                if r["track"] == tid and r["type"] == vtype
+                and start_t - 0.001 <= r["time"] <= end_t + 0.001
+            ]
+            if not support:
+                support = [
+                    {"time": f["time"], "confidence": None, "box": None, "frameIndex": f["index"]}
+                    for f in frames if f["index"] == min(frames, key=lambda x: abs(x["time"] - start_t))["index"]
+                ]
+            first = min(support, key=lambda r: r["time"])
+            confs = [r["confidence"] for r in support if r.get("confidence") is not None]
+            confidence = round(sum(confs) / len(confs), 3) if confs else None
+            det_status = confidence_status(confidence, PPE_LOW_CONFIDENCE)
             # find supporting frame
-            first_t = c["start"]
-            fr = min(frames, key=lambda f: abs(f["time"] - first_t))
-            duration = c.get("duration", round(fr["time"] - first_t + interval, 2))
+            fr = min(frames, key=lambda f: abs(f["time"] - first["time"]))
+            duration = c.get("duration", round(fr["time"] - start_t + interval, 2))
             score, category, factor = _assess_risk("high", duration)
             events.append(
                 {
                     "kind": "ppe",
                     "title": label,
                     "severity": "high",
-                    "confidence": None,
+                    "confidence": confidence,
+                    "className": vtype,
+                    "box": first.get("box"),
+                    "detectionStatus": det_status,
                     "method": "ppe_model",
-                    "frameIndex": fr["index"],
-                    "frameTime": fr["time"],
-                    "startTime": round(first_t, 2),
-                    "endTime": round(first_t + duration, 2),
+                    "frameIndex": first.get("frameIndex", fr["index"]),
+                    "frameTime": first["time"],
+                    "startTime": round(start_t, 2),
+                    "endTime": round(start_t + duration, 2),
                     "duration": duration,
                     "trackingIds": [tid],
                     "riskScore": score,
@@ -1047,13 +1168,18 @@ def _derive_events(frames, tracks, interval):
                     "explanation": (
                         f"Worker track {tid} was observed without "
                         + ("a helmet" if vtype == "no_helmet" else "a safety vest")
-                        + f" in sampled frames over {duration:.1f}s (threshold {min_seconds:.0f}s). "
-                        "PPE detection uses the nd_ppe_yolo11s model (AGPL-3.0)."
+                        + f" in {len(support)} sampled frame(s) over {duration:.1f}s (threshold {min_seconds:.0f}s). "
+                        + (f"Mean detection confidence is {confidence:.2f}" if confidence is not None else "Detection confidence is not available")
+                        + (", marked Uncertain." if det_status == "Uncertain" else ".")
+                        + " PPE detection uses the nd_ppe_yolo11s model (model card MIT; YOLO11s/Ultralytics AGPL-3.0)."
                     ),
                     "factors": [
                         {"label": "PPE item", "value": "helmet" if vtype == "no_helmet" else "vest"},
+                        {"label": "Detection class", "value": vtype},
+                        {"label": "Detection confidence", "value": f"{confidence:.2f}" if confidence is not None else "Uncertain"},
                         {"label": "Duration in view", "value": f"{duration:.1f} s"},
                         {"label": "Persistence threshold", "value": f"{min_seconds:.0f} s"},
+                        {"label": "Supporting frames", "value": len(support)},
                         {"label": "Method", "value": "YOLO11s PPE model + persistence rule"},
                     ],
                     "recommendation": "Review the evidence and confirm or mark as false alarm. Provide the worker with the missing equipment.",
@@ -1083,9 +1209,11 @@ def _summary(events, tracks, frames, interval, extra_limitations=None, ppe_avail
     kind_counts = Counter(e["kind"] for e in events)
     review_counts = Counter(e.get("reviewStatus", "unreviewed") for e in events)
     persons_counted = len([t for t in track_list if t["hits"] >= 2])
+    ppe_all = [d for f in frames for d in f.get("ppeDetections", []) if d]
+    ppe_uncertain = sum(1 for d in ppe_all if confidence_status(d[1], PPE_LOW_CONFIDENCE) == "Uncertain")
     limitations = [
         "Workers are counted as distinct tracks seen in at least two sampled frames. A track can split when people cross or leave the frame, so this is not a headcount. Brief edge appearances with one sample are not counted.",
-        ("PPE compliance is measured with the nd_ppe_yolo11s model (AGPL-3.0). Results need human review." if ppe_available else "PPE compliance is not measured because no trained PPE model is installed."),
+        ("PPE compliance is measured with the nd_ppe_yolo11s model (model card MIT; YOLO11s/Ultralytics AGPL-3.0). Low-confidence boxes are marked Uncertain. Results need human review." if ppe_available else "PPE compliance is not measured because no trained PPE model is installed."),
         "Restricted-zone and machine-clearance events are not generated for uploaded video. There is no camera-to-facility mapping or calibration.",
         "Close proximity and possible fall/bending findings are heuristics. Review the evidence before you act on them.",
         "A clip with no findings does not prove that the area was safe. Only sampled frames were checked.",
@@ -1097,6 +1225,8 @@ def _summary(events, tracks, frames, interval, extra_limitations=None, ppe_avail
         "framesWithPersons": len([f for f in frames if f["detections"]]),
         "samplingInterval": round(interval, 3),
         "personsDetections": len(all_dets),
+        "ppeDetections": len(ppe_all),
+        "uncertainPpeDetections": ppe_uncertain,
         "workersDetected": persons_counted,
         "uniqueTracks": len(track_list),
         "peakWorkersInFrame": max((len(f["detections"]) for f in frames), default=0),
@@ -1130,7 +1260,7 @@ def _summary(events, tracks, frames, interval, extra_limitations=None, ppe_avail
     }
 
 
-def _risk_summary(events):
+def _risk_summary(events, ppe_available=False):
     if events:
         # Highest finding sets the base. Each additional finding adds a fixed 10 points, capped at 100.
         total = round(min(100.0, max(e["riskScore"] for e in events) + EXTRA_FINDING_POINTS * (len(events) - 1)), 1)
@@ -1138,15 +1268,18 @@ def _risk_summary(events):
         total = 0.0
     category = _category_from_score(total)
     counts = Counter(e["riskCategory"] for e in events)
+    ppe_clause = "It includes observed PPE findings, but excludes restricted zones and machine clearance because those are not measured." if ppe_available else "It excludes PPE, restricted zones and machine clearance because those are not measured."
     if events:
         summary_text = (
             f"Observed-event risk is {total:.1f}/100 ({category}) from {len(events)} finding(s). "
-            "The score starts at the highest finding and adds 10 points per extra finding. It excludes PPE, restricted zones and machine clearance because those are not measured."
+            f"The score starts at the highest finding and adds 10 points per extra finding. {ppe_clause}"
         )
     else:
         summary_text = (
             "No findings were generated from the sampled frames, so the observed-event score is 0 (LOW). "
-            "This does not prove the area was safe; PPE and machine clearance were not assessed."
+            "This does not prove the area was safe; "
+            + ("PPE findings were checked but none passed the persistence rule. " if ppe_available else "PPE was not assessed. ")
+            + "Machine clearance was not assessed."
         )
     return {
         "score": total,
@@ -1161,11 +1294,12 @@ def _risk_summary(events):
             "Thresholds: LOW below 25, MEDIUM 25-49.9, HIGH 50-74.9, CRITICAL 75 and above."
         ),
         "confidenceVsSeverity": (
-            "Confidence (0–1) is the person detector's mean confidence for the boxes that support a finding. "
+            "Confidence (0–1) is the mean detector confidence for the boxes that support a finding. "
+            "For PPE findings it is the mean PPE detection confidence. Low confidence is marked Uncertain. "
             "Severity and risk points come from transparent rules about the finding type and duration. A high-confidence detection can still be a low-severity finding."
         ),
         "excludedFactors": [
-            "PPE compliance (no model installed)",
+            *([] if ppe_available else ["PPE compliance (no model installed)"]),
             "Restricted-zone entry (no zone mapping for uploaded video)",
             "Machine clearance (no machine detection or calibration)",
             "Site-specific likelihood, exposure and controls (not measured from one clip)",
@@ -1226,6 +1360,8 @@ def _pipeline_blocking(sid):
         _progress(sid, "open", "Video opened and validated", 6)
         _progress(sid, "detect", "Detecting people in sampled frames", 8)
 
+        sampled_dir = os.path.join(sdir, "sampled")
+        os.makedirs(sampled_dir, exist_ok=True)
         frames, failed = [], 0
         for k, t in enumerate(times):
             check_cancel()
@@ -1246,14 +1382,25 @@ def _pipeline_blocking(sid):
             except Exception:
                 ppe_dets = None
             ppe_available = ppe_dets is not None
+            raw_ppe = list(ppe_dets) if ppe_available else []
             dets_out = []
             for p in persons:
                 d = {"box": p["box"], "confidence": p["confidence"], "label": "person"}
                 if ppe_available:
-                    d["ppe"] = ppe_status(p["box"], ppe_dets or [], min_conf=0.5)
+                    detail = ppe_status_detailed(p["box"], raw_ppe, min_conf=PPE_LOW_CONFIDENCE)
+                    d["ppe"] = {item: value["status"] for item, value in detail.items()}
+                    d["ppeDetail"] = detail
                 else:
                     d["ppe"] = {"helmet": "uncertain", "vest": "uncertain"}
+                    d["ppeDetail"] = {}
                 dets_out.append(d)
+            evidence_name = None
+            if dets_out or raw_ppe:
+                evidence_name = f"frame_{k}.jpg"
+                ann = annotate_persons(frame, [{"box": d["box"], "confidence": d["confidence"]} for d in dets_out])
+                if ppe_available:
+                    ann = _annotate_ppe_frame(ann, raw_ppe)
+                cv2.imwrite(os.path.join(sampled_dir, evidence_name), ann, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
             frames.append(
                 {
                     "index": k,
@@ -1262,7 +1409,9 @@ def _pipeline_blocking(sid):
                     "height": h,
                     "step": interval,
                     "detections": dets_out,
+                    "ppeDetections": raw_ppe,
                     "ppeAvailable": ppe_available,
+                    "evidenceFrame": evidence_name,
                 }
             )
             progress = 8 + int(62 * (k + 1) / len(times))
@@ -1305,6 +1454,8 @@ def _pipeline_blocking(sid):
                 persons.append({"box": d["box"], "confidence": d["confidence"]})
                 labels.append(d.get("trackId", ""))
             annotated = annotate_persons(img, persons, labels)
+            if fr and fr.get("ppeAvailable"):
+                annotated = _annotate_ppe_frame(annotated, fr.get("ppeDetections") or [])
             ev["evidence_frame"] = f"{ev['id']}.jpg"
             cv2.imwrite(os.path.join(ev_dir, ev["evidence_frame"]), annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
         # cover: frame with most persons, else first sampled frame
@@ -1324,33 +1475,72 @@ def _pipeline_blocking(sid):
         check_cancel()
         _progress(sid, "evidence", "Saving evidence frames and results", 94)
 
-        # --- persist events ---
+        # --- persist detections and events ---
         created = now_iso()
+        ppe_available = any(f.get("ppeAvailable") for f in frames)
+        detection_rows = []
+        for fr in frames:
+            evidence_name = fr.get("evidenceFrame")
+            for d in fr["detections"]:
+                detection_rows.append(
+                    {
+                        "frameIndex": fr["index"], "timestamp": fr["time"],
+                        "className": "person", "confidence": d["confidence"],
+                        "box": d["box"], "trackId": d.get("trackId"),
+                        "status": confidence_status(d["confidence"], PPE_LOW_CONFIDENCE),
+                        "evidenceFrame": evidence_name,
+                    }
+                )
+            for label, conf, box in fr.get("ppeDetections") or []:
+                detection_rows.append(
+                    {
+                        "frameIndex": fr["index"], "timestamp": fr["time"],
+                        "className": label, "confidence": conf,
+                        "box": box, "trackId": _track_for_ppe_box(box, fr["detections"]),
+                        "status": confidence_status(conf, PPE_LOW_CONFIDENCE),
+                        "evidenceFrame": evidence_name,
+                    }
+                )
+        for det in detection_rows:
+            exec_sql(
+                """INSERT INTO video_detections
+                (id,session_id,frame_index,timestamp,class_name,confidence,box,track_id,status,evidence_frame,created_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    "DET-" + uuid.uuid4().hex[:8].upper(), sid, det["frameIndex"], det["timestamp"],
+                    det["className"], det["confidence"], json.dumps(det["box"]), det["trackId"],
+                    det["status"], det["evidenceFrame"], created,
+                ),
+            )
         for ev in events:
             ev["reviewStatus"] = "unreviewed"
+            det_status = ev.get("detectionStatus") or confidence_status(ev.get("confidence"), PPE_LOW_CONFIDENCE)
+            class_name = ev.get("className") or ("person" if ev["kind"] in ("proximity", "hazard") else None)
             exec_sql(
                 """INSERT INTO video_events
                 (id,session_id,kind,title,severity,risk_score,risk_category,confidence,method,frame_index,frame_time,
                  start_time,end_time,tracking_ids,evidence_frame,explanation,factors,recommendation,review_status,
-                 review_note,reviewed_at,created_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                 review_note,reviewed_at,created_at,class_name,box,detection_status)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     ev["id"], sid, ev["kind"], ev["title"], ev["severity"], ev["riskScore"], ev["riskCategory"],
                     ev["confidence"], ev["method"], ev["frameIndex"], ev["frameTime"], ev["startTime"],
                     ev["endTime"], json.dumps(ev["trackingIds"]), ev.get("evidence_frame"), ev["explanation"],
                     json.dumps(ev["factors"]), ev["recommendation"], "unreviewed", None, None, created,
+                    class_name, json.dumps(ev.get("box")) if ev.get("box") is not None else None, det_status,
                 ),
             )
             ev["evidenceUrl"] = (
                 f"/api/video-analysis/sessions/{sid}/evidence/{ev['id']}" if ev.get("evidence_frame") else None
             )
-        summary = _summary(events, tracks, frames, interval, ppe_available=any(f.get("ppeAvailable") for f in frames))
-        risk = _risk_summary(events)
+        summary = _summary(events, tracks, frames, interval, ppe_available=ppe_available)
+        risk = _risk_summary(events, ppe_available=ppe_available)
         summary["failedFrameReads"] = failed
         if failed:
             summary["limitations"].append(f"{failed} sampled frame(s) could not be read; results cover the decoded frames only.")
         meta["_cover"] = cover_name if os.path.isfile(os.path.join(sdir, cover_name)) else None
         meta["detector"] = person_model_status()
+        meta["ppeDetector"] = ppe_model_status()
         meta["library"] = {k: meta.get(k) for k in ("isLibraryClip", "title", "label", "license", "licenseUrl", "author", "attribution", "sourcePage", "originalDescription", "originNote", "sourceUrl") if k in meta}
         # Keep only public metadata keys; private keys are placed back for internal use.
         private = {k: meta.get(k) for k in ("_file", "_dir", "_cover")}
@@ -1415,12 +1605,22 @@ def report_csv(sid):
         session["risk"].get("score"), session["risk"].get("category"),
     ])
     w.writerow([])
-    w.writerow(["event_id", "kind", "title", "severity", "risk_score", "risk_category", "confidence", "method",
-                "start_time_s", "end_time_s", "review_status", "explanation", "recommendation"])
+    w.writerow(["event_id", "kind", "title", "class", "severity", "risk_score", "risk_category", "confidence",
+                "confidence_status", "box", "method", "start_time_s", "end_time_s", "review_status",
+                "explanation", "recommendation"])
     for ev in session.get("events", []):
         w.writerow([
-            ev["id"], ev["kind"], ev["title"], ev["severity"], ev["riskScore"], ev["riskCategory"], ev["confidence"],
-            ev["method"], ev["startTime"], ev["endTime"], ev["reviewStatus"], ev["explanation"], ev["recommendation"],
+            ev["id"], ev["kind"], ev["title"], ev.get("className"), ev["severity"], ev["riskScore"],
+            ev["riskCategory"], ev["confidence"], ev.get("confidenceStatus"), json.dumps(ev.get("box")),
+            ev["method"], ev["startTime"], ev["endTime"], ev["reviewStatus"], ev["explanation"],
+            ev["recommendation"],
+        ])
+    w.writerow([])
+    w.writerow(["detection_id", "frame_index", "timestamp_s", "class", "confidence", "status", "box", "track_id"])
+    for d in list_detections(sid):
+        w.writerow([
+            d["id"], d["frameIndex"], d["timestamp"], d["className"], d["confidence"],
+            d["status"], json.dumps(d["box"]), d.get("trackId"),
         ])
     w.writerow([])
     w.writerow(["limitation"])
@@ -1474,6 +1674,11 @@ def report_pdf(sid):
         ["Analysed", s.get("completedAt") or "-"],
         ["Model", (s.get("meta") or {}).get("detector", {}).get("model") or "YOLOX-S (ONNX)"],
     ]
+    ppe_meta = (s.get("meta") or {}).get("ppeDetector") or {}
+    if ppe_meta.get("available"):
+        info_rows.append(["PPE model", ppe_meta.get("model") or "-"])
+        info_rows.append(["PPE dataset", ppe_meta.get("dataset") or "-"])
+        info_rows.append(["PPE licence", ppe_meta.get("license") or "-"])
     if lib.get("license"):
         info_rows.append(["Clip license", f"{lib.get('license')} - {lib.get('author') or ''}"])
         if lib.get("sourcePage"):
@@ -1657,6 +1862,22 @@ def events_endpoint(sid: str):
     if not _raw(sid):
         raise HTTPException(status_code=404, detail="Analysis session was not found.")
     return list_events(sid)
+
+
+@router.get("/sessions/{sid}/detections")
+def detections_endpoint(sid: str):
+    if not _raw(sid):
+        raise HTTPException(status_code=404, detail="Analysis session was not found.")
+    return list_detections(sid)
+
+
+@router.get("/sessions/{sid}/frames/{frame_index}")
+def frame_evidence_endpoint(sid: str, frame_index: int):
+    meta = _private_paths(sid)
+    path = os.path.join(meta.get("_dir") or "", "sampled", f"frame_{frame_index}.jpg")
+    if not os.path.isfile(path):
+        raise HTTPException(status_code=404, detail="Frame evidence is not available.")
+    return FileResponse(path, media_type="image/jpeg")
 
 
 @router.patch("/sessions/{sid}/events/{eid}")

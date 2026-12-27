@@ -3,7 +3,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app.ppe import ppe_status, _inside
+from app.ppe import confidence_status, ppe_status, ppe_status_detailed, _inside
 from app.persistence import confirmed_violations
 from app.workflow import check_transition, NEXT
 from app.rules import point_in_polygon
@@ -29,6 +29,22 @@ def test_ppe_status_missing():
     out = ppe_status(person, dets)
     assert out["helmet"] == "missing"
     assert out["vest"] == "missing"
+
+
+def test_ppe_low_confidence_is_uncertain():
+    person = [0, 0, 100, 200]
+    dets = [("no_helmet", 0.42, [40, 10, 60, 30])]
+    out = ppe_status_detailed(person, dets)
+    assert out["helmet"]["status"] == "uncertain"
+    assert out["helmet"]["label"] == "Uncertain"
+    assert out["helmet"]["confidence"] == 0.42
+    assert ppe_status(person, dets)["helmet"] == "uncertain"
+
+
+def test_confidence_status_labels():
+    assert confidence_status(0.49) == "Uncertain"
+    assert confidence_status(0.5) == "Detected"
+    assert confidence_status(None) == "Uncertain"
 
 
 def test_ppe_status_uncertain_when_no_dets():

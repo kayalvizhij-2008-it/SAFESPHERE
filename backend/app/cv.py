@@ -203,15 +203,19 @@ def _ppe_cap():
             "runtime": st["runtime"],
             "classes": st["classes"],
             "confidenceThreshold": st["confidenceThreshold"],
+            "lowConfidenceThreshold": st.get("lowConfidenceThreshold"),
+            "dataset": st.get("dataset"),
+            "datasetSource": st.get("datasetSource"),
             "license": st["license"],
             "source": st["source"],
             "error": st["error"],
-            "note": "Helmet and safety-vest detection. AGPL-3.0 (Ultralytics YOLO).",
+            "note": "Helmet and safety-vest detection. Model card: MIT. YOLO11s/Ultralytics: AGPL-3.0.",
         }
     return {
         "available": False,
         "reason": st.get("error") or "No trained PPE model is installed.",
         "model": st.get("model"),
+        "dataset": st.get("dataset"),
         "license": st.get("license"),
         "source": st.get("source"),
     }
@@ -243,8 +247,24 @@ def capabilities():
             "reason": "Camera calibration is not configured. Pixel distances are not converted to metres.",
         },
         "models_available": [status["file"]] if status["available"] else [],
-        "notes": "This endpoint reports capabilities honestly. Person detection is real; PPE, zones and machine clearance are not measured.",
+        "notes": "This endpoint reports capabilities honestly. Person and PPE detection run only when their model files are installed. Zones and machine clearance are not measured.",
     }
+
+
+def _annotate_ppe(img, ppe_dets, min_conf=0.5):
+    """Draw PPE boxes. Low-confidence items are labelled Uncertain."""
+    out = img.copy()
+    for label, conf, box in ppe_dets or []:
+        x1, y1, x2, y2 = [int(v) for v in box]
+        uncertain = conf < min_conf
+        color = (120, 120, 120) if uncertain else ((80, 190, 100) if label in ("helmet", "vest") else (70, 100, 230))
+        cv2.rectangle(out, (x1, y1), (x2, y2), color, 2, cv2.LINE_AA)
+        text = f"{label} {conf:.2f}" + (" Uncertain" if uncertain else "")
+        (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+        ty = min(out.shape[0] - 1, y2 + th + 8)
+        cv2.rectangle(out, (x1, ty - th - 6), (min(out.shape[1] - 1, x1 + tw + 8), ty + 4), (9, 10, 13), -1)
+        cv2.putText(out, text, (x1 + 4, ty - 1), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
+    return out
 
 
 def detect_persons_image(image_bytes):
@@ -270,24 +290,66 @@ def detect_persons_image(image_bytes):
         }
     started = time.time()
     persons = detect_persons(img)
+    ppe_available = False
+    ppe_dets = []
+    ppe_cap = _ppe_cap()
+    if ppe_cap.get("available"):
+        try:
+            from app.ppe import detect_ppe, ppe_model_status
+            raw = detect_ppe(img)
+            if raw is not None:
+                ppe_available = True
+                ppe_dets = raw
+                ppe_status_info = ppe_model_status()
+            else:
+                ppe_status_info = ppe_cap.get("error")
+        except Exception as exc:
+            ppe_status_info = f"PPE detection failed: {exc}"
+    else:
+        ppe_status_info = ppe_cap.get("reason")
     annotated = annotate_persons(img, persons)
+    if ppe_available:
+        annotated = _annotate_ppe(annotated, ppe_dets, min_conf=0.5)
     ok, buf = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 86])
     b64 = base64.b64encode(buf.tobytes()).decode() if ok else None
     elapsed_ms = int((time.time() - started) * 1000)
     mean_conf = round(sum(p["confidence"] for p in persons) / len(persons), 3) if persons else None
+    ppe_rows = [
+        {
+            "className": label,
+            "confidence": conf,
+            "box": [int(v) for v in box],
+            "status": "Uncertain" if conf < 0.5 else "Detected",
+        }
+        for label, conf, box in ppe_dets
+    ]
     return {
         "available": True,
         "count": len(persons),
         "boxes": persons,
         "meanConfidence": mean_conf,
+        "ppeAvailable": ppe_available,
+        "ppeDetections": ppe_rows,
+        "ppeUncertain": sum(1 for row in ppe_rows if row["status"] == "Uncertain"),
         "annotated_b64": b64,
         "width": int(img.shape[1]),
         "height": int(img.shape[0]),
         "latencyMs": elapsed_ms,
-        "model": {"name": status["model"], "classes": status["classes"], "confidenceThreshold": status["confidenceThreshold"]},
+        "model": {
+            "name": status["model"], "classes": status["classes"],
+            "confidenceThreshold": status["confidenceThreshold"],
+        },
+        "ppeModel": (
+            {
+                "name": ppe_cap.get("model"), "dataset": ppe_cap.get("dataset"),
+                "license": ppe_cap.get("license"), "confidenceThreshold": ppe_cap.get("confidenceThreshold"),
+                "lowConfidenceThreshold": ppe_cap.get("lowConfidenceThreshold"),
+            }
+            if ppe_available else {"available": False, "reason": ppe_status_info} if not isinstance(ppe_status_info, dict) else ppe_status_info
+        ),
         "note": (
-            "Person detector ran on this single image. PPE compliance is not measured (no PPE model installed)."
-            if persons else
-            "Person detector ran on this image and found no person boxes above the confidence threshold. PPE compliance is not measured."
+            "Person and PPE detectors ran on this single image. Low-confidence PPE boxes are marked Uncertain."
+            if ppe_available else
+            "Person detector ran on this image. PPE detection is not measured because no trained PPE model is installed."
         ),
     }

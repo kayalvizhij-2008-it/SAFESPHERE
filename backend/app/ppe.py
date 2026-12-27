@@ -4,7 +4,8 @@ Model: nd_ppe_yolo11s (https://huggingface.co/nduka1999/nd_ppe_yolo11s)
 Source repo: https://github.com/Nduka99/ppe_compliance_detection
 Classes (index order): 0 hardhat, 1 no-hardhat, 2 vest, 3 no-vest, 4 person
 Dataset: Construction Site Safety (Roboflow) + SHWD + Pictor-PPE (~10k images)
-Licence: AGPL-3.0 (Ultralytics YOLO). Training data CC BY 4.0.
+Licence: model card lists MIT. The YOLO11s architecture and Ultralytics runtime are
+AGPL-3.0. Training datasets keep their own licences (check before redistribution).
 Input: 1x3x640x640. Output: 1x9x8400 (4 box coords + 5 class scores). NMS is NOT in the graph.
 
 The model is OPTIONAL. If backend/models/ppe_yolo11s.onnx is absent, PPE stays
@@ -26,10 +27,15 @@ MODEL_PATH = os.environ.get("SAFESPHERE_PPE_ONNX") or os.path.join(
     os.path.dirname(os.path.dirname(__file__)), "models", "ppe_yolo11s.onnx"
 )
 MODEL_NAME = "nd_ppe_yolo11s (YOLO11s, PPE)"
-MODEL_LICENSE = "AGPL-3.0 (Ultralytics YOLO); training data CC BY 4.0"
+MODEL_LICENSE = "Model card: MIT. YOLO11s/Ultralytics: AGPL-3.0."
+MODEL_DATASET = "Construction Site Safety (Roboflow) + SHWD + Pictor-PPE (~10k images)"
+MODEL_DATASET_SOURCE = (
+    "https://huggingface.co/nduka1999/nd_ppe_yolo11s#training-data"
+)
 MODEL_SOURCE = "https://huggingface.co/nduka1999/nd_ppe_yolo11s"
 INPUT_SIZE = 640
-CONF_THRESHOLD = 0.35
+CONF_THRESHOLD = 0.35       # minimum score kept by the detector
+LOW_CONFIDENCE = 0.5        # below this, a detection is marked "Uncertain"
 NMS_THRESHOLD = 0.45
 
 # Map model class names to the labels expected by ppe_status().
@@ -84,10 +90,20 @@ def ppe_model_status():
         "inputSize": INPUT_SIZE,
         "classes": ", ".join(CLASS_NAMES),
         "confidenceThreshold": CONF_THRESHOLD,
+        "lowConfidenceThreshold": LOW_CONFIDENCE,
+        "dataset": MODEL_DATASET,
+        "datasetSource": MODEL_DATASET_SOURCE,
         "license": MODEL_LICENSE,
         "source": MODEL_SOURCE,
         "error": _state["error"],
     }
+
+
+def confidence_status(confidence, min_conf=LOW_CONFIDENCE):
+    """Mark low-confidence detections as Uncertain."""
+    if confidence is None or float(confidence) < float(min_conf):
+        return "Uncertain"
+    return "Detected"
 
 
 def _nms(boxes, scores, iou_threshold):
@@ -185,14 +201,47 @@ def _inside(item_box, person_box, top, bottom):
             person_box[1] + top * h <= cy <= person_box[1] + bottom * h)
 
 
-def ppe_status(person_box, dets, min_conf=0.5):
-    """dets: [(label, conf, box)] with labels helmet, no_helmet, vest, no_vest"""
+def ppe_status_detailed(person_box, dets, min_conf=LOW_CONFIDENCE):
+    """Return per-item status, confidence and display label for one person box.
+
+    dets: [(label, conf, box)] with labels helmet, no_helmet, vest, no_vest.
+    A weak detection below min_conf is reported as uncertain, not missing.
+    """
     out = {}
     for item, top, bottom in (("helmet", -0.1, 0.35), ("vest", 0.15, 0.75)):
-        hits = [(c, l) for l, c, b in dets
-                if l in (item, "no_" + item) and c >= min_conf and _inside(b, person_box, top, bottom)]
-        if not hits:
-            out[item] = "uncertain"
+        relevant = [(c, l, b) for l, c, b in dets
+                    if l in (item, "no_" + item) and _inside(b, person_box, top, bottom)]
+        strong = [(c, l) for c, l, _ in relevant if c >= min_conf]
+        if strong:
+            best_conf, best_label = max(strong, key=lambda h: h[0])
+            state = "present" if best_label == item else "missing"
+            out[item] = {
+                "status": state,
+                "label": "Present" if state == "present" else "Missing",
+                "confidence": round(float(best_conf), 3),
+                "box": [int(v) for v in next(b for c, l, b in relevant if c == best_conf and l == best_label)],
+            }
+        elif relevant:
+            best_conf, _, best_box = max(relevant, key=lambda h: h[0])
+            out[item] = {
+                "status": "uncertain",
+                "label": "Uncertain",
+                "confidence": round(float(best_conf), 3),
+                "box": [int(v) for v in best_box],
+                "reason": f"confidence below {min_conf}",
+            }
         else:
-            out[item] = "present" if max(hits)[1] == item else "missing"
+            out[item] = {
+                "status": "uncertain",
+                "label": "Uncertain",
+                "confidence": None,
+                "box": None,
+                "reason": "no PPE detection inside the person box",
+            }
     return out
+
+
+def ppe_status(person_box, dets, min_conf=LOW_CONFIDENCE):
+    """Return only the status word for each item: present, missing or uncertain."""
+    detailed = ppe_status_detailed(person_box, dets, min_conf=min_conf)
+    return {item: value["status"] for item, value in detailed.items()}

@@ -27,6 +27,9 @@ export default function VideoIntelligence() {
   const [selectedEvent, setSelectedEvent] = useState<any>(null);
   const [videoTime, setVideoTime] = useState(0);
   const [tourRunning, setTourRunning] = useState(false);
+  const [detections, setDetections] = useState<any[]>([]);
+  const [threshold, setThreshold] = useState<number>(15);
+  const [thresholdNote, setThresholdNote] = useState("");
   const videoRef = useRef<HTMLVideoElement>(null);
 
   const runDemoTour = async () => {
@@ -48,7 +51,35 @@ export default function VideoIntelligence() {
   useEffect(() => {
     api.get("/video-analysis/library").then(setLibrary).catch(() => {});
     api.get("/video-analysis/capabilities").then(setCaps).catch(() => {});
+    api.get("/settings").then((s) => {
+      const v = Number(s?.ppe_persistence_seconds);
+      if (Number.isFinite(v) && v > 0) setThreshold(v);
+    }).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (active?.id && active.status === "completed") {
+      api.get(`/video-analysis/sessions/${active.id}/detections`).then(setDetections).catch(() => setDetections([]));
+    } else {
+      setDetections([]);
+    }
+  }, [active?.id, active?.status]);
+
+  const saveThreshold = async () => {
+    setThresholdNote("");
+    const v = Number(threshold);
+    if (!Number.isFinite(v) || v < 1) {
+      setThresholdNote("Enter at least 1 second.");
+      return;
+    }
+    try {
+      await api.put("/settings/ppe_persistence_seconds", { value: v });
+      setThreshold(v);
+      setThresholdNote("Saved. Re-run analysis to apply the new threshold.");
+    } catch (e: any) {
+      setThresholdNote(e?.message || "Could not save the threshold.");
+    }
+  };
 
   useEffect(() => {
     if (active?.events?.length) {
@@ -149,11 +180,42 @@ export default function VideoIntelligence() {
       <Card>
         <div className="flex flex-wrap items-center gap-3 text-sm">
           <Badge color={caps?.personDetection?.available ? "green" : "red"}>Person detection: {caps?.personDetection?.available ? "available" : "unavailable"}</Badge>
-          <Badge color="steel">PPE model: {caps?.ppeDetection?.available ? "available" : "unavailable"}</Badge>
+          <Badge color={caps?.ppeDetection?.available ? "green" : "red"}>PPE model: {caps?.ppeDetection?.available ? caps.ppeDetection.model : "unavailable"}</Badge>
           <Badge color={caps?.tracking?.available ? "green" : "steel"}>Tracking: {caps?.tracking?.available ? caps.tracking.method : "unavailable"}</Badge>
           <Badge color="steel">Calibration: {caps?.calibration?.available ? "available" : "not configured"}</Badge>
           <span className="text-xs text-silver ml-auto">Privacy: faces and plates are not stored; only bounding boxes and counts.</span>
         </div>
+      </Card>
+
+      <Card>
+        <div className="flex flex-col md:flex-row md:items-center gap-3">
+          <div className="flex-1">
+            <div className="text-sm font-display font-semibold">PPE persistence threshold: {threshold}s</div>
+            <div className="text-xs text-silver mt-1">
+              A PPE violation must last this long before it is raised. Clips shorter than this threshold never raise a PPE violation.
+              {caps?.ppeDetection?.available && caps.ppeDetection.lowConfidenceThreshold != null && (
+                <span> Detections below {Math.round(caps.ppeDetection.lowConfidenceThreshold * 100)}% confidence are marked Uncertain.</span>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min={1}
+              max={120}
+              value={threshold}
+              onChange={(e) => setThreshold(Number(e.target.value))}
+              className="w-24 bg-obsidian border border-white/10 rounded px-3 py-2 text-sm"
+            />
+            <Button size="sm" variant="secondary" onClick={saveThreshold}>Save threshold</Button>
+          </div>
+        </div>
+        {thresholdNote && <div className="text-xs text-silver mt-2">{thresholdNote}</div>}
+        {caps?.ppeDetection?.available && (
+          <div className="text-[11px] text-silver/70 mt-2">
+            Model: {caps.ppeDetection.model} · Dataset: {caps.ppeDetection.dataset} · Licence: {caps.ppeDetection.license}
+          </div>
+        )}
       </Card>
 
       {err && <div className="text-sm text-[#ff8a95]">{err}</div>}
@@ -373,13 +435,14 @@ export default function VideoIntelligence() {
                       >
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                           <div className="text-sm font-medium">{ev.title}</div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <SeverityBadge severity={ev.severity} />
                             <Badge color="steel">{ev.kind}</Badge>
+                            {ev.confidenceStatus === "Uncertain" && <Badge color="amber">Uncertain</Badge>}
                           </div>
                         </div>
                         <div className="text-xs text-silver mt-1">
-                          {ev.frameTime?.toFixed?.(1)}s · confidence {(ev.confidence * 100).toFixed(0)}% · risk {ev.riskScore?.toFixed?.(0)} ({ev.riskCategory}) · {ev.reviewStatus}
+                          {ev.frameTime?.toFixed?.(1)}s · confidence {ev.confidence != null ? `${Math.round(ev.confidence * 100)}%` : "not available"} · risk {ev.riskScore?.toFixed?.(0)} ({ev.riskCategory}) · {ev.reviewStatus}
                         </div>
                       </div>
                     ))}
@@ -400,6 +463,11 @@ export default function VideoIntelligence() {
                       <div className="text-xs text-silver mt-2">
                         Frame {selectedEvent.frameIndex} · {selectedEvent.frameTime?.toFixed?.(2)}s · tracks {selectedEvent.trackingIds?.join(", ") || "—"}
                       </div>
+                      <div className="text-xs text-silver mt-1">
+                        Class {selectedEvent.className || "—"}
+                        {selectedEvent.box ? ` · Box [${selectedEvent.box.join(", ")}]` : ""}
+                        {selectedEvent.confidenceStatus === "Uncertain" ? " · Uncertain" : ""}
+                      </div>
                       <Button size="sm" variant="secondary" className="mt-2" onClick={() => seekTo(selectedEvent.frameTime || 0)}>
                         Seek to frame
                       </Button>
@@ -419,7 +487,7 @@ export default function VideoIntelligence() {
                         </div>
                       )}
                       <div className="text-xs text-silver">
-                        Confidence (detector) ≠ severity. Confidence {Math.round((selectedEvent.confidence || 0) * 100)}% · severity {selectedEvent.severity} · risk {selectedEvent.riskScore?.toFixed?.(0)}.
+                        Confidence (detector) ≠ severity. Confidence {selectedEvent.confidence != null ? `${Math.round(selectedEvent.confidence * 100)}%` : "Uncertain"} · severity {selectedEvent.severity} · risk {selectedEvent.riskScore?.toFixed?.(0)}.
                       </div>
                       <div className="flex flex-wrap gap-2 items-center">
                         <select
@@ -441,6 +509,36 @@ export default function VideoIntelligence() {
                         <div className="text-xs text-silver">Note: {selectedEvent.reviewNote}</div>
                       )}
                     </div>
+                  </div>
+                </Card>
+              )}
+
+              {/* Structured detections */}
+              {detections.length > 0 && (
+                <Card>
+                  <div className="font-display font-semibold mb-3">Detections ({detections.length})</div>
+                  <div className="overflow-x-auto max-h-80 overflow-y-auto scrollbar-thin">
+                    <table className="w-full text-xs">
+                      <thead>
+                        <tr className="text-silver text-left border-b border-white/10">
+                          <th className="py-1">Time</th><th className="py-1">Class</th><th className="py-1">Confidence</th>
+                          <th className="py-1">Status</th><th className="py-1">Box</th><th className="py-1">Track</th><th className="py-1">Evidence</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {detections.map((d: any) => (
+                          <tr key={d.id} className="border-b border-white/5">
+                            <td className="py-1 tnum">{d.timestamp?.toFixed?.(2)}s</td>
+                            <td className="py-1">{d.className}</td>
+                            <td className="py-1 tnum">{d.confidence != null ? `${Math.round(d.confidence * 100)}%` : "—"}</td>
+                            <td className="py-1"><Badge color={d.status === "Uncertain" ? "amber" : "steel"}>{d.status}</Badge></td>
+                            <td className="py-1 text-silver">[{d.box?.join(", ")}]</td>
+                            <td className="py-1 text-silver">{d.trackId || "—"}</td>
+                            <td className="py-1">{d.evidenceUrl ? <a href={d.evidenceUrl} target="_blank" rel="noreferrer" className="text-gold hover:underline">frame</a> : "—"}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 </Card>
               )}

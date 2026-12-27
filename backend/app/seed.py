@@ -106,6 +106,7 @@ def seed_all(reset=False):
       "proximity_threshold_m": "1.5",
       "risk_weights": json.dumps({"severity":0.35,"likelihood":0.25,"exposure":0.2,"persistence":0.2}),
       "demo_mode": "true",
+      "ppe_persistence_seconds": "15",
     }
     for k,v in defaults.items():
         exec_sql("INSERT INTO settings VALUES (?,?)", (k,v))

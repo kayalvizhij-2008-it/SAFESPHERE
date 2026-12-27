@@ -12,8 +12,11 @@ cd backend
 python -m venv .venv
 # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+python scripts/download_models.py
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
+
+`scripts/download_models.py` downloads the two ONNX model files into `backend/models/` (about 74 MB total). On a host that builds from Git, run it in the build step. Without the files, the matching detector reports as unavailable.
 
 Database and seed data are created on startup.
 
@@ -32,6 +35,9 @@ Open http://127.0.0.1:5173
 No required env vars for local PoC. Optional:
 
 - `VITE_API_BASE` (default proxied via Vite to /api)
+- `SAFESPHERE_CORS_ORIGINS` (comma-separated allowed browser origins)
+- `SAFESPHERE_PERSON_ONNX` (override path for the person model)
+- `SAFESPHERE_PPE_ONNX` (override path for the PPE model)
 
 ## Demo Mode
 
@@ -51,10 +57,13 @@ No required env vars for local PoC. Optional:
 
 ## Video Intelligence Engine
 
-- Endpoints under `/api/video-analysis/*`: capabilities, library, upload, from-url, sessions (CRUD), start, status, results, events (with review PATCH), report (pdf/csv/json), media, poster, evidence.
+- Endpoints under `/api/video-analysis/*`: capabilities, library, upload, from-url, sessions (CRUD), start, status, results, events (with review PATCH), detections, frames, report (pdf/csv/json), media, poster, evidence.
 - Person detection: YOLOX-S (COCO) via onnxruntime CPU. Only COCO person class.
+- PPE detection: nd_ppe_yolo11s (YOLO11s, ONNX) detects helmet, no-helmet, vest and no-vest. Model file `backend/models/ppe_yolo11s.onnx`. If the file is missing, the API reports PPE as unavailable; no fake PPE data is produced.
 - Tracking: IoU + centre-distance association on sampled frames (~1 fps, capped 45 frames).
-- Findings: close proximity and possible fall/bending are heuristics. No PPE, zone or machine events for video.
+- Detection output: `/sessions/{sid}/detections` returns timestamp, class, confidence, box, status and evidence frame URL. Detections below 0.5 confidence are marked `Uncertain`. PPE findings also return class, mean confidence, box and evidence URL.
+- Findings: PPE violations use the persistence threshold (`ppe_persistence_seconds`, default 15s). Close proximity and possible fall/bending are heuristics. Zone and machine events are not generated for uploaded video.
+- Camera states: `connecting`, `connected`, `disconnected`, `error`, `demo`, with a retry endpoint (`POST /api/cameras/{id}/retry`).
 - Risk score: highest finding score + 10 per extra finding, capped 100. Thresholds LOW <25, MEDIUM 25–49.9, HIGH 50–74.9, CRITICAL ≥75.
 - Confidence (detector mean) is separate from severity/risk.
 - Background jobs with progress; WebSocket broadcast `{type:"video_session"}`.
@@ -63,6 +72,7 @@ No required env vars for local PoC. Optional:
 ## Model and licence credits
 
 - Person detector: YOLOX-S ONNX (Apache-2.0, OpenCV Model Zoo). Model file `backend/models/yolox_s.onnx`.
+- PPE detector: nd_ppe_yolo11s (YOLO11s, ONNX) from https://huggingface.co/nduka1999/nd_ppe_yolo11s. Dataset: Construction Site Safety (Roboflow), SHWD and Pictor-PPE (~10k images). Licence: model card lists MIT; the YOLO11s architecture and Ultralytics runtime are AGPL-3.0. Check dataset licences before redistribution. Model file `backend/models/ppe_yolo11s.onnx` (not committed because of size).
 - Demo clips (Wikimedia Commons): factory-floor-surveillance (Public domain, Matt Carracino/cctvdoc.com), warehouse-loading-docks (CC BY 4.0, domdomegg), gigaset-mainboard and gigaset-smt-line (CC BY 3.0, Sound: Kathinka Engels; Photo/Video: Inke Pickhardt). Credits shown in the Video Intelligence UI.
 - 3D assets: CC0 1.0 models (mint.gg) and PBR textures/HDRI (Poly Haven). See `frontend/public/models/CREDITS.md`.
 
@@ -80,7 +90,8 @@ No required env vars for local PoC. Optional:
 
 ## Notes
 
-- PPE detection requires trained model weights not bundled; reported as unavailable.
+- PPE detection requires `backend/models/ppe_yolo11s.onnx`. If the file is missing, PPE stays reported as unavailable.
 - Proximity distances are estimates unless camera calibration is configured.
 - WebGL fallback shown if unavailable.
 - No spatial mapping for uploaded video; video findings are linked to the clip, not to twin coordinates.
+- Render free hosting has no persistent disk: SQLite rows, uploaded videos and evidence frames reset on restart. Configure hosted Postgres and file storage before production use.

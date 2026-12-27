@@ -11,6 +11,14 @@ def init_db():
     for table, column, ddl in [
         ("cameras", "stream_url", "TEXT"),
         ("cameras", "source_kind", "TEXT DEFAULT 'unconfigured'"),
+        ("cameras", "state", "TEXT DEFAULT 'disconnected'"),
+        ("cameras", "is_demo", "INTEGER DEFAULT 0"),
+        ("cameras", "last_error", "TEXT"),
+        ("cameras", "retry_count", "INTEGER DEFAULT 0"),
+        ("cameras", "last_checked_at", "TEXT"),
+        ("video_events", "class_name", "TEXT"),
+        ("video_events", "box", "TEXT"),
+        ("video_events", "detection_status", "TEXT"),
     ]:
         cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
         if column not in cols:
@@ -21,7 +29,7 @@ def init_db():
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS facilities (id TEXT PRIMARY KEY, name TEXT, location TEXT);
 CREATE TABLE IF NOT EXISTS sites (id TEXT PRIMARY KEY, facility_id TEXT, name TEXT);
-CREATE TABLE IF NOT EXISTS cameras (id TEXT PRIMARY KEY, site_id TEXT, name TEXT, status TEXT);
+CREATE TABLE IF NOT EXISTS cameras (id TEXT PRIMARY KEY, site_id TEXT, name TEXT, status TEXT, stream_url TEXT, source_kind TEXT DEFAULT 'unconfigured', state TEXT DEFAULT 'disconnected', is_demo INTEGER DEFAULT 0, last_error TEXT, retry_count INTEGER DEFAULT 0, last_checked_at TEXT);
 CREATE TABLE IF NOT EXISTS zones (id TEXT PRIMARY KEY, site_id TEXT, name TEXT, kind TEXT, status TEXT, risk_score REAL, workers INTEGER, machines INTEGER, polygon TEXT);
 CREATE TABLE IF NOT EXISTS machines (id TEXT PRIMARY KEY, site_id TEXT, zone_id TEXT, name TEXT, type TEXT, status TEXT);
 CREATE TABLE IF NOT EXISTS workers (id TEXT PRIMARY KEY, tracking_id TEXT, site_id TEXT, zone_id TEXT, helmet INTEGER, vest INTEGER);
@@ -43,9 +51,16 @@ CREATE TABLE IF NOT EXISTS video_events (
   risk_score REAL, risk_category TEXT, confidence REAL, method TEXT,
   frame_index INTEGER, frame_time REAL, start_time REAL, end_time REAL,
   tracking_ids TEXT, evidence_frame TEXT, explanation TEXT, factors TEXT, recommendation TEXT,
-  review_status TEXT DEFAULT 'unreviewed', review_note TEXT, reviewed_at TEXT, created_at TEXT
+  review_status TEXT DEFAULT 'unreviewed', review_note TEXT, reviewed_at TEXT, created_at TEXT,
+  class_name TEXT, box TEXT, detection_status TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_video_events_session ON video_events(session_id);
+CREATE TABLE IF NOT EXISTS video_detections (
+  id TEXT PRIMARY KEY, session_id TEXT, frame_index INTEGER, timestamp REAL,
+  class_name TEXT, confidence REAL, box TEXT, track_id TEXT, status TEXT,
+  evidence_frame TEXT, created_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_video_detections_session ON video_detections(session_id);
 """
 
 @contextmanager
